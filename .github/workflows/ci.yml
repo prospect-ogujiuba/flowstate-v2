@@ -83,13 +83,17 @@ jobs:
             exit 1
           fi
       - name: Playwright browsers (UI tests)
-        # The Ubuntu mirror is sometimes very slow: give each try 8 minutes, and try 3 times.
-        timeout-minutes: 26
+        # The Ubuntu mirror is sometimes slow or broken: apt retries and times out on its own (never killed
+        # mid-install, which leaves the dpkg lock held); the browser download is retried separately.
+        timeout-minutes: 30
         run: |
+          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nDPkg::Lock::Timeout "300";\n' | sudo tee /etc/apt/apt.conf.d/99ci-retries
+          sudo apt-get update || true
+          npx -w ui playwright install-deps chromium webkit
           for try in 1 2 3; do
-            sudo apt-get update -o Acquire::Retries=3 || true
-            timeout 480 npx -w ui playwright install --with-deps chromium webkit && exit 0
-            echo "::warning::playwright install try $try failed or timed out"
+            npx -w ui playwright install chromium webkit && exit 0
+            echo "::warning::playwright browser download try $try failed"
+            sleep 10
           done
           exit 1
       - run: npm run --workspaces --if-present test
