@@ -83,5 +83,12 @@ jobs:
             exit 1
           fi
       - name: Playwright browsers (UI tests)
-        run: npx -w ui playwright install --with-deps chromium webkit
+        # The Ubuntu mirror is sometimes very slow: give each try 8 minutes, and try 3 times.
+        timeout-minutes: 26
+        run: |
+          for try in 1 2 3; do
+            timeout 480 npx -w ui playwright install --with-deps chromium webkit && exit 0
+            echo "::warning::playwright install try $try failed or timed out"
+          done
+          exit 1
       - run: npm run --workspaces --if-present test
