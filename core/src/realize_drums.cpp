@@ -102,17 +102,9 @@ public:
         const Tick beat = env_.time.ticksPerBeat();
         switch (fill) {
             case Fill::None: break;
-            case Fill::SnareRoll: {
-                remove(fillStart_, barEnd_, {V::Snare, V::Clap, V::Rim, V::ClosedHat, V::PedalHat, V::OpenHat,
-                                             V::LowTom, V::MidTom, V::HighTom});
-                std::vector<Tick> pos = positions(fillStart_, barEnd_ - beat, grid_);
-                // Last beat doubles up when the resolution allows (>= 1/64 note).
-                const int lastGrid = beat / (2 * grid_) >= kMinNoteTicks ? grid_ * 2 : grid_;
-                for (Tick t : positions(barEnd_ - beat, barEnd_, lastGrid)) pos.push_back(t);
-                if (fillStart_ == barEnd_ - beat) pos = positions(fillStart_, barEnd_, lastGrid);
-                ramp(pos, V::Snare, 0.45, 1.0);
+            case Fill::SnareRoll:
+                snareRoll();
                 break;
-            }
             case Fill::TomRun: {
                 remove(fillStart_, barEnd_, {V::Snare, V::Clap, V::Rim, V::ClosedHat, V::PedalHat, V::OpenHat,
                                              V::LowTom, V::MidTom, V::HighTom});
@@ -166,6 +158,69 @@ public:
     }
 
 private:
+    // A snare roll has one of several seeded shapes, so the same fill doesn't sound the same in every
+    // idea and every block. The seed is the realization's, the part's id and the bar, so a score
+    // always plays the same, and its blocks differ from each other.
+    void snareRoll() {
+        using V = DrumVoice;
+        const Tick beat = env_.time.ticksPerBeat();
+        Rng rng(mixSeed(env_.seed, "fill:snare_roll:" + env_.part.id + ":" + std::to_string(barStart_)));
+        const int shape = rng.below(5);
+        const double from = 0.35 + 0.2 * rng.uniform();
+        // Doubling the grid needs a step of at least a 1/64 note.
+        const int fine = beat / (2 * grid_) >= kMinNoteTicks ? grid_ * 2 : grid_;
+        const auto clear = [&](Tick start) {
+            remove(start, barEnd_, {V::Snare, V::Clap, V::Rim, V::ClosedHat, V::PedalHat, V::OpenHat, V::LowTom,
+                                    V::MidTom, V::HighTom});
+        };
+        switch (shape) {
+            case 0: {  // Build: on the grid, then twice as fast on the last beat.
+                clear(fillStart_);
+                std::vector<Tick> pos = positions(fillStart_, barEnd_ - beat, grid_);
+                for (Tick t : positions(barEnd_ - beat, barEnd_, fine)) pos.push_back(t);
+                ramp(pos, V::Snare, from, 1.0);
+                break;
+            }
+            case 1: {  // Short: the last beat only, the rest of the groove plays on.
+                clear(barEnd_ - beat);
+                ramp(positions(barEnd_ - beat, barEnd_, grid_), V::Snare, from + 0.15, 1.0);
+                break;
+            }
+            case 2: {  // Accents in threes (3+3+2 on a 16th grid), ghosts between.
+                clear(fillStart_);
+                const auto pos = positions(fillStart_, barEnd_, grid_);
+                for (std::size_t i = 0; i < pos.size(); ++i) {
+                    const bool last = i + 1 == pos.size();
+                    const bool accent = last || i % 3 == 0;
+                    add(pos[i], V::Snare, accent ? 'X' : 'x', accent ? 0.95 : from);
+                }
+                break;
+            }
+            case 3: {  // Snare, then down the toms on the last beat, landing with the kick.
+                clear(fillStart_);
+                ramp(positions(fillStart_, barEnd_ - beat, grid_), V::Snare, from, 0.85);
+                const auto toms = positions(barEnd_ - beat, barEnd_, grid_);
+                const std::size_t n = toms.size();
+                for (std::size_t i = 0; i < n; ++i) {
+                    const V v = i * 3 < n ? V::HighTom : i * 3 < 2 * n ? V::MidTom : V::LowTom;
+                    add(toms[i], v, i + 1 == n ? 'X' : 'x', 0.85 + 0.15 * static_cast<double>(i + 1) / n);
+                }
+                if (n > 0) add(toms.back(), V::Kick, 'X');
+                break;
+            }
+            default: {  // Broken: a syncopated pickup with gaps, the last two steps always played.
+                clear(fillStart_);
+                const auto all = positions(fillStart_, barEnd_, grid_);
+                std::vector<Tick> pos;
+                for (std::size_t i = 0; i < all.size(); ++i)
+                    if (i + 2 >= all.size() || i == 0 || rng.uniform() < 0.55) pos.push_back(all[i]);
+                ramp(pos, V::Snare, from, 1.0);
+                if (!pos.empty()) add(pos.front(), V::Kick, 'x', 0.9);
+                break;
+            }
+        }
+    }
+
     void ramp(const std::vector<Tick>& pos, DrumVoice v, double from, double to) {
         const std::size_t n = pos.size();
         for (std::size_t i = 0; i < n; ++i) {

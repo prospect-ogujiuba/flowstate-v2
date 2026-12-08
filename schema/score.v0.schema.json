@@ -1226,6 +1226,7 @@
                   ]
                 },
                 "fill": {
+                  "description": "Drums: a fill in the block's last bar; mark section changes, not every phrase",
                   "anyOf": [
                     {
                       "type": "string",

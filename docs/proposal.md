@@ -319,6 +319,8 @@ v2 moves all model access into a Flowstate cloud service and ships a few-MB sign
 
 > **Update (2026-09-28):** BYOK is no longer "later". It ships from day one as a first-class mode behind the `byok` release flag, and development runs on it. The key is stored in the OS keychain on the user's machine (P1-12) and sent per request in a header, never in a body (`bridge-spec.md`). Accounts and sign-in are not part of Phase 1.
 
+> **Update (2026-12-07):** Sign-in with the user's own subscription comes back (P1-24), next to BYOK keys and the managed default. It uses pi-ai's own sign-in for each provider (ChatGPT, Copilot, OpenRouter and others), not v1's Codex path. The plugin keeps a handle in the OS keychain, and the service keeps the tokens encrypted with that handle's key. A sign-in pays for its own requests only. Which subscription sign-ins testers see depends on each provider's terms.
+
 ### Distribution
 
 | | v1 today | v2 |

@@ -11,8 +11,9 @@ import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Agent, type AgentTool, type BeforeToolCallContext, type BeforeToolCallResult, type StreamFn } from "@earendil-works/pi-agent-core";
-import { toToolDeclaration, type AssistantMessage, type Message, type Models, type ThinkingLevel } from "@earendil-works/pi-ai";
+import { toToolDeclaration, type AssistantMessage, type CredentialStore, type Message, type Models, type ThinkingLevel } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
+import { credentialsFileFromEnv, FileCredentialStore } from "./credentials.ts";
 import { FlowstateError, providerFailure } from "./errors.ts";
 
 export interface Turn { role: "user" | "assistant"; text: string }
@@ -95,7 +96,11 @@ export async function converse(backend: Backend, prompt: Prompt, first: string, 
   }
 }
 
-export type Credential = { kind: "managed" } | { kind: "byok"; apiKey: string };
+export type Credential =
+  | { kind: "managed" }
+  | { kind: "byok"; apiKey: string }
+  /** A sign-in from the vault (signin.ts): pi-ai reads, and refreshes, the credential through `store`. */
+  | { kind: "signIn"; store: CredentialStore };
 export interface ModelSelection {
   /** A pi-ai provider id ("anthropic", "openai", "google", "openrouter", ...) or "claude-code". */
   provider: string;
@@ -103,6 +108,8 @@ export interface ModelSelection {
   credential: Credential;
   /** Thinking effort; "off" asks the provider not to think at all. Default "high". */
   reasoning?: Reasoning;
+  /** Each provider response's headers (pi backend), e.g. for a subscription's usage limits (usage.ts). */
+  onResponse?: (headers: Record<string, string>) => void;
 }
 
 export type Reasoning = ThinkingLevel | "off";
@@ -119,6 +126,8 @@ export function backendFor(sel: ModelSelection, collection: Models = builtinColl
     if (sel.credential.kind !== "managed") throw new FlowstateError("bad_request", "claude-code is a dev backend and takes no key");
     return claudeCodeBackend(sel.model, sel.reasoning ?? "high");
   }
+  // A sign-in gets a collection of its own, holding only that credential, so nothing falls back to the service's keys.
+  if (sel.credential.kind === "signIn") return piBackend(sel, builtinModels({ credentials: sel.credential.store }));
   return piBackend(sel, collection);
 }
 
@@ -142,10 +151,13 @@ export function selectionFromEnv(overrides: { provider?: string; model?: string;
   return { provider, model, credential: { kind: "managed" }, ...(reasoning ? { reasoning } : {}) };
 }
 
-// One collection for the process: it holds catalogs only. Credentials are passed per request.
+// One collection for the process: it holds catalogs, and the developer's subscription logins when
+// FLOWSTATE_PLANNER_CREDENTIALS names a file (credentials.ts; dev only). BYOK keys are passed per request.
 let builtin: Models | undefined;
-function builtinCollection(): Models {
-  return (builtin ??= builtinModels());
+export function builtinCollection(): Models {
+  if (builtin) return builtin;
+  const file = credentialsFileFromEnv();
+  return (builtin = builtinModels(file ? { credentials: new FileCredentialStore(file) } : {}));
 }
 
 function piBackend(sel: ModelSelection, models: Models): Backend {
@@ -168,6 +180,9 @@ function piBackend(sel: ModelSelection, models: Models): Backend {
       ...(reasoning ? { reasoning } : {}),
       maxTokens: Math.min(MAX_OUTPUT_TOKENS, m.maxTokens),
       ...(apiKey ? { apiKey } : {}),
+      ...(sel.onResponse ? { onResponse: (r: { headers: Record<string, string> }) => sel.onResponse!(r.headers) } : {}),
+      // Codex reports a plan's usage in its HTTP headers, which only its SSE transport passes on.
+      ...(sel.onResponse && m.api === "openai-codex-responses" ? { transport: "sse" as const } : {}),
     });
   };
 

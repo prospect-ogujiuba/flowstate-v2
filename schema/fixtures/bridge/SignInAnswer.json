@@ -1,0 +1,21 @@
+{
+  "valid": [
+    {
+      "protocol": "flowstate.bridge.v0",
+      "loginId": "l-1",
+      "promptId": "p1",
+      "value": "code"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "missing value",
+      "value": {
+        "protocol": "flowstate.bridge.v0",
+        "loginId": "l-1",
+        "promptId": "p1"
+      },
+      "path": "value"
+    }
+  ]
+}

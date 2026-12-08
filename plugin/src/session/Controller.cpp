@@ -124,11 +124,28 @@ fb::Session Controller::view() const {
     auto s = session_.view(platform_.host(), platform_.captureBars());
     s.unavailable = gaps();
     s.settings.byokEnabled = byok_;
+    s.settings.service = reach_;
+    s.settings.managed = managed_;
+    if (s.settings.provider)
+        if (const auto it = limits_.find(s.settings.provider->provider); it != limits_.end()) s.settings.limits = it->second;
     s.settings.hasKey = s.settings.provider && hasKey(s.settings.provider->provider);
     return s;
 }
 
 // ---- Keys (P1-12) --------------------------------------------------------------------------------
+
+void Controller::serviceHealth(const std::optional<fb::Health>& health) {
+    const auto reach = health ? fb::ServiceReach::Connected : fb::ServiceReach::Unreachable;
+    const auto managed = health ? health->managed : managed_;
+    const bool reachChanged = reach != reach_ ||
+                              (managed.has_value() != managed_.has_value()) ||
+                              (managed && (managed->provider != managed_->provider || managed->model != managed_->model));
+    reach_ = reach;
+    managed_ = managed;
+    const bool byokBefore = byok_;
+    serviceFeatures(health ? health->features : fb::ServiceFeatures{});  // pushes the session if the flag changed
+    if (reachChanged && byok_ == byokBefore && onChanged) onChanged();
+}
 
 void Controller::serviceFeatures(const fb::ServiceFeatures& features) {
     if (features.byok == byok_) return;
@@ -170,6 +187,114 @@ fb::Reply Controller::setApiKey(const fb::SetApiKey& c) {
     hasKey_[c.provider] = c.key.has_value();
     return ok(true);
 }
+
+// ---- Providers and sign-in -----------------------------------------------------------------------
+
+void Controller::providersListed(std::optional<std::vector<fb::ProviderInfo>> providers, std::optional<fb::ErrorInfo> error) {
+    emit(fb::ProvidersListed{std::move(providers), std::move(error)});
+}
+
+fb::Reply Controller::signIn(const fb::SignIn& c) {
+    // The handle lives in the keychain and is sent like a key, so sign-in needs both.
+    if (platform_.keyStore() == nullptr) return fail(fb::ErrorCode::Unavailable, gapReason(fb::Feature::ApiKey));
+    if (!byok_) return fail(fb::ErrorCode::Unavailable, "Using your own account or key is turned off.");
+    if (!validProviderId(c.provider)) return fail(fb::ErrorCode::BadRequest, "Choose a provider to sign in to.");
+    if (signIn_) return fail(fb::ErrorCode::Busy, "A sign-in is already running. Finish or cancel it first.");
+    SignInRun run;
+    run.streamId = "signin." + std::to_string(nextSignIn_++);
+    run.state.provider = c.provider;
+    run.state.stage = fb::SignInStage::Starting;
+    if (auto e = platform_.startSignIn(run.streamId, fb::SignInRequest{c.provider})) return fail(e->code, e->message);
+    signIn_ = std::move(run);
+    publishSignIn();
+    return ok(false);
+}
+
+fb::Reply Controller::signInReply(const fb::SignInReply& c) {
+    // Errors never quote the value: it may be a code or a callback address.
+    if (!signIn_ || !signIn_->state.prompt || signIn_->state.prompt->promptId != c.promptId)
+        return fail(fb::ErrorCode::BadRequest, "The sign-in isn't waiting on that answer.");
+    platform_.answerSignIn(fb::SignInAnswer{signIn_->loginId, c.promptId, c.value});
+    signIn_->state.prompt.reset();
+    publishSignIn();
+    return ok(false);
+}
+
+fb::Reply Controller::cancelSignIn() {
+    if (!signIn_) return ok(false);
+    platform_.cancelStream(signIn_->streamId);
+    signIn_->state.stage = fb::SignInStage::Cancelled;
+    signIn_->state.prompt.reset();
+    publishSignIn();
+    signIn_.reset();
+    return ok(false);
+}
+
+void Controller::signInAnswerFailed(const fb::ErrorInfo& error) {
+    if (!signIn_) return;
+    emit(fb::Notice{fb::NoticeLevel::Warning, "The sign-in didn't take that answer: " + error.message});
+}
+
+void Controller::signInEvent(const fb::ServiceEvent& event) {
+    auto& st = signIn_->state;
+    std::visit(Overloaded{
+                   [&](const fb::SignInStarted& e) {
+                       signIn_->loginId = e.loginId;
+                       st.stage = fb::SignInStage::Waiting;
+                   },
+                   [&](const fb::SignInUrl& e) {
+                       st.url = e.url;
+                       st.instructions = e.instructions;
+                       platform_.openUrl(e.url);
+                   },
+                   [&](const fb::SignInCode& e) {
+                       st.code = e.code;
+                       st.url = e.url;
+                       platform_.openUrl(e.url);
+                   },
+                   [&](const fb::SignInAsk& e) { st.prompt = e.prompt; },
+                   [&](const fb::SignInInfo& e) { st.info = e.message; },
+                   [&](const fb::SignedIn& e) {
+                       auto* store = platform_.keyStore();
+                       st.prompt.reset();
+                       if (store == nullptr || e.provider != st.provider || !validKey(e.key)) {
+                           st.stage = fb::SignInStage::Failed;
+                           st.error = fb::ErrorInfo{fb::ErrorCode::Internal, "The service sent a sign-in this build can't keep."};
+                           return;
+                       }
+                       if (auto err = store->write(e.provider, e.key)) {
+                           st.stage = fb::SignInStage::Failed;
+                           st.error = fb::ErrorInfo{fb::ErrorCode::Internal, *err};
+                           return;
+                       }
+                       hasKey_[e.provider] = true;
+                       st.stage = fb::SignInStage::Done;
+                   },
+                   [&](const fb::ServiceError& e) {
+                       st.prompt.reset();
+                       st.stage = fb::SignInStage::Failed;
+                       st.error = e.error;
+                   },
+                   [&](const auto&) {},
+               },
+               event);
+    const bool signedIn = st.stage == fb::SignInStage::Done;
+    publishSignIn();
+    if (signedIn) changed();  // hasKey
+}
+
+void Controller::signInEnded(std::optional<fb::ErrorInfo> error) {
+    auto& st = signIn_->state;
+    if (st.stage != fb::SignInStage::Done && st.stage != fb::SignInStage::Failed) {
+        st.stage = fb::SignInStage::Failed;
+        st.prompt.reset();
+        st.error = error ? *error : fb::ErrorInfo{fb::ErrorCode::Network, "The agent service closed the sign-in before it finished."};
+        publishSignIn();
+    }
+    signIn_.reset();
+}
+
+void Controller::publishSignIn() { emit(fb::SignInChanged{signIn_->state}); }
 
 fb::Reply Controller::ok(bool changed) {
     fb::Reply r;
@@ -366,9 +491,17 @@ fb::Reply Controller::handle(const fb::Command& command) {
             },
             [&](const fb::SetProvider& c) {
                 session_.setProvider(c.provider);
+                platform_.saveProvider(c.provider);
                 return ok(true);
             },
             [&](const fb::SetApiKey& c) { return setApiKey(c); },
+            [&](const fb::ListProviders&) {
+                platform_.listProviders();
+                return ok(false);
+            },
+            [&](const fb::SignIn& c) { return signIn(c); },
+            [&](const fb::SignInReply& c) { return signInReply(c); },
+            [&](const fb::CancelSignIn&) { return cancelSignIn(); },
             [&](const fb::StartDrag& c) {
                 fb::Reply error;
                 MidiMeta meta;
@@ -698,6 +831,22 @@ std::optional<std::string> Controller::makeSketch(const fb::Generate& c, const f
     } catch (const std::exception&) {
         return std::nullopt;  // never in practice: the sketch is tested valid for every context
     }
+    // A sketch part takes the id of the idea's part in the same lane, so that part's mute and solo
+    // (kept by part id) still apply while the sketch plays.
+    if (const auto* from = parent ? session_.node(*parent) : nullptr) {
+        const auto& before = from->score.contains("parts") ? from->score["parts"] : nlohmann::json::array();
+        for (auto& p : score["parts"]) {
+            const auto role = p.value("role", "");
+            const nlohmann::json* match = nullptr;
+            int count = 0;
+            for (const auto& q : before)
+                if (q.value("role", "") == role) {
+                    match = &q;
+                    ++count;
+                }
+            if (count == 1 && match->contains("id")) p["id"] = (*match)["id"];
+        }
+    }
     const auto harmony = fixed != nullptr ? fixed->find("harmony") : nlohmann::json::const_iterator{};
     const bool hasHarmony = fixed != nullptr && harmony != fixed->end() && !harmony->is_null() &&
                             !(harmony->is_string() && harmony->get_ref<const std::string&>().empty()) &&
@@ -842,6 +991,10 @@ void Controller::cancelAll() {
     std::vector<std::string> ids;
     for (const auto& r : requests_) ids.push_back(r.id);
     for (const auto& id : ids) cancel(id);
+    if (signIn_) {
+        platform_.cancelStream(signIn_->streamId);
+        signIn_.reset();
+    }
 }
 
 std::pair<Controller::Request*, Controller::Stream*> Controller::findStream(const std::string& streamId) {
@@ -852,6 +1005,7 @@ std::pair<Controller::Request*, Controller::Stream*> Controller::findStream(cons
 }
 
 void Controller::serviceEvent(const std::string& streamId, const fb::ServiceEvent& event) {
+    if (signIn_ && streamId == signIn_->streamId) return signInEvent(event);
     auto [request, stream] = findStream(streamId);
     if (stream == nullptr) return;
     std::visit(Overloaded{
@@ -903,11 +1057,23 @@ void Controller::serviceEvent(const std::string& streamId, const fb::ServiceEven
                        finishStream(*request, *stream, e.error);
                        finishRequestIfDone(requestId);
                    },
+                   [&](const fb::UsageReport& e) {
+                       limits_[e.provider] = e.windows;
+                       changed();
+                   },
+                   // Sign-in events belong to the sign-in stream only.
+                   [&](const fb::SignInStarted&) {},
+                   [&](const fb::SignInUrl&) {},
+                   [&](const fb::SignInCode&) {},
+                   [&](const fb::SignInAsk&) {},
+                   [&](const fb::SignInInfo&) {},
+                   [&](const fb::SignedIn&) {},
                },
                event);
 }
 
 void Controller::serviceEnded(const std::string& streamId, std::optional<fb::ErrorInfo> error) {
+    if (signIn_ && streamId == signIn_->streamId) return signInEnded(std::move(error));
     auto [request, stream] = findStream(streamId);
     if (stream == nullptr) return;
     const auto requestId = request->id;

@@ -335,7 +335,8 @@ std::string sketchJson(const SketchRequest& req) {
                 part["low"] = "C1"; part["high"] = "C6"; part["velocity"] = 96;
                 if (!groove.empty()) block["groove"] = groove;
                 else block["drums"] = laneDrums(n, grid);
-                if (bars >= 4) block["fill"] = std::vector<const char*>{"snare_roll", "kick_build", "none"}[static_cast<std::size_t>(pick(3))];
+                // A fill half the time: the placeholder should not announce every loop with one.
+                if (bars >= 4) block["fill"] = std::vector<const char*>{"none", "none", "snare_roll", "kick_build"}[static_cast<std::size_t>(pick(4))];
                 break;
         }
         part["blocks"] = json::array({block});

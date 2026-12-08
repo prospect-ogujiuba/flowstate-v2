@@ -1,7 +1,7 @@
 // The Studio's view of the plugin: the session it last sent, the host transport, and a `send` that
 // applies replies and turns errors into toasts. The plugin owns all state; nothing here outlives it.
 
-import type { Command, PluginEvent, Reply, Session } from "@flowstate/schema";
+import type { Command, PluginEvent, ProviderInfo, Reply, Session, SignInState } from "@flowstate/schema";
 import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
 import { useToast, type Connection } from "../components/index.ts";
 import type { Bridge } from "../host/types.ts";
@@ -25,6 +25,9 @@ export function useStudio(bridge: Bridge) {
   const [session, setSession] = useState<Session | null>(null);
   const [transport, setTransport] = useState<Transport | null>(null);
   const [service, setService] = useState<ServiceState>(UNKNOWN);
+  // What the service offers (listProviders), and the sign-in running or last finished.
+  const [providers, setProviders] = useState<{ list: ProviderInfo[] | null; error: string | null } | null>(null);
+  const [signIn, setSignIn] = useState<SignInState | null>(null);
 
   const send = useCallback(async (command: Command): Promise<Reply> => {
     let reply: Reply;
@@ -61,6 +64,11 @@ export function useStudio(bridge: Bridge) {
           }
           break;
         case "notice": toast({ kind: event.level, message: event.message }); break;
+        case "providers": setProviders({ list: event.providers, error: event.error?.message ?? null }); break;
+        case "signIn":
+          setSignIn(event.signIn);
+          if (event.signIn.stage === "done") toast({ kind: "success", message: "Signed in. Flowstate keeps the sign-in in your OS keychain." });
+          break;
       }
     });
     void send({ type: "hello", protocol: "flowstate.bridge.v0" });
@@ -75,7 +83,17 @@ export function useStudio(bridge: Bridge) {
   /** Why this build can't do it, or null when it can. */
   const gap = useCallback((f: Feature) => gaps.get(f) ?? null, [gaps]);
 
-  return { session, transport, service, send, gap };
+  // The meter: a running generation first, then whether the service answers its health checks, then the
+  // last generation's error (a model error leaves the service reachable).
+  const reach = session?.settings.service ?? "unknown";
+  const shown: ServiceState =
+    service.state === "connecting" ? service
+    : reach === "unreachable" ? { state: "disconnected", label: "Can't reach the AI service" }
+    : service !== UNKNOWN && (service.state === "error" || service.state === "disconnected") ? service
+    : reach === "connected" ? { state: "connected", label: "AI service connected" }
+    : service;
+
+  return { session, transport, service: shown, send, gap, providers, signIn };
 }
 
 export type Studio = ReturnType<typeof useStudio>;

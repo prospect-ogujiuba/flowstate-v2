@@ -166,6 +166,64 @@
         "code": "rate_limited",
         "message": "4 generations at once is the limit; wait for one to finish"
       }
+    },
+    {
+      "type": "signInStarted",
+      "loginId": "l-1"
+    },
+    {
+      "type": "signInUrl",
+      "url": "https://auth.openai.com/authorize?x=1",
+      "instructions": "Finish in your browser."
+    },
+    {
+      "type": "signInCode",
+      "code": "ABCD-1234",
+      "url": "https://github.com/login/device"
+    },
+    {
+      "type": "signInPrompt",
+      "prompt": {
+        "promptId": "p2",
+        "kind": "select",
+        "message": "Where is your account?",
+        "placeholder": null,
+        "options": [
+          {
+            "id": "github.com",
+            "label": "GitHub.com"
+          },
+          {
+            "id": "enterprise",
+            "label": "GitHub Enterprise"
+          }
+        ]
+      }
+    },
+    {
+      "type": "signInInfo",
+      "message": "Waiting for the browser"
+    },
+    {
+      "type": "signedIn",
+      "provider": "openai",
+      "key": "fsc1.0123456789abcdef0123456789abcdef.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "type": "usage",
+      "provider": "openai-codex",
+      "windows": [
+        {
+          "label": "5-hour limit",
+          "usedPercent": 23.5,
+          "resetsAtMs": 1796000000000
+        },
+        {
+          "label": "Weekly limit",
+          "usedPercent": 8,
+          "resetsAtMs": null
+        }
+      ]
     }
   ],
   "invalid": [
@@ -188,6 +246,35 @@
         }
       },
       "path": "error.code"
+    },
+    {
+      "why": "unknown prompt kind",
+      "value": {
+        "type": "signInPrompt",
+        "prompt": {
+          "promptId": "p1",
+          "kind": "password",
+          "message": "Paste the address your browser ends on",
+          "placeholder": "http://127.0.0.1:1455/auth/callback?...",
+          "options": null
+        }
+      },
+      "path": "prompt.kind"
+    },
+    {
+      "why": "usage over 100%",
+      "value": {
+        "type": "usage",
+        "provider": "openai-codex",
+        "windows": [
+          {
+            "label": "5-hour limit",
+            "usedPercent": 140,
+            "resetsAtMs": null
+          }
+        ]
+      },
+      "path": "windows[0].usedPercent"
     }
   ]
 }

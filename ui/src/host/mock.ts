@@ -3,7 +3,7 @@
 // plugin does, streams canned parts for generations, and records what the UI sent. Its notes are
 // hand-written display data, not theory: nothing here is realized or ever reaches the plugin.
 
-import type { Command, PluginEvent, Reply, Session } from "@flowstate/schema";
+import type { Command, PluginEvent, ProviderInfo, Reply, Session, SignInState } from "@flowstate/schema";
 import type { Bridge } from "./types.ts";
 
 type S = Session;
@@ -115,6 +115,15 @@ const LIBRARY: Entry[] = [
 
 type Stored = { node: Node; clip: Clip; key: [S["context"]["tonic"], S["context"]["mode"]] };
 
+
+// A few of pi-ai's providers, as GET /v1/providers lists them.
+const MOCK_PROVIDERS: ProviderInfo[] = [
+  { id: "deepseek", name: "DeepSeek", keyLabel: "DeepSeek API key", signIn: null, subscription: false, models: [{ id: "deepseek-flash", name: "DeepSeek Flash" }] },
+  { id: "github-copilot", name: "GitHub Copilot", keyLabel: "GitHub Copilot token", signIn: "Sign in: GitHub Copilot", subscription: true, models: [{ id: "gpt-5.5", name: "GPT-5.5" }] },
+  { id: "openai", name: "OpenAI", keyLabel: "OpenAI API key", signIn: "Sign in with ChatGPT", subscription: true, models: [{ id: "gpt-5.5", name: "GPT-5.5" }, { id: "gpt-6-astra", name: "GPT-6 Astra" }] },
+  { id: "openrouter", name: "OpenRouter", keyLabel: "OpenRouter API key", signIn: "Sign in with OpenRouter", subscription: false, models: [{ id: "openai/gpt-5.5", name: "OpenAI: GPT-5.5" }] },
+];
+
 export class MockPlugin implements Bridge {
   readonly sent: Command[] = [];
   delay: number;
@@ -129,6 +138,7 @@ export class MockPlugin implements Bridge {
   private failNext = new Map<string, { code: ErrorCode; message: string }>();
   /** Providers with a key in the (pretend) OS keychain. */
   private keys = new Set<string>();
+  private signingIn: SignInState | null = null;
 
   constructor(private opts: MockOptions) {
     this.delay = opts.delay;
@@ -142,7 +152,7 @@ export class MockPlugin implements Bridge {
       nodes: [], currentNodeId: null, canUndo: false, canRedo: false, thread: [], parts: [], clip: null,
       audition: { nodeId: null, loop: null, freeRun: false },
       midiOut: { role: null, channel: null },
-      settings: { provider: null, byokEnabled: opts.byok, hasKey: false, previewSynth: true, usage: null, buildId: "mock-dev" },
+      settings: { provider: null, byokEnabled: opts.byok, service: "connected", managed: { provider: "deepseek", model: "deepseek-flash" }, limits: null, hasKey: false, previewSynth: true, usage: null, buildId: "mock-dev" },
       generations: [], preview: null,
       unavailable: opts.gaps === "none" ? [] : PLUGIN_GAPS,
     };
@@ -166,6 +176,10 @@ export class MockPlugin implements Bridge {
   /** Another build's gaps, e.g. one without a keychain (`apiKey`). */
   setGaps(gaps: Gap[]) { this.s.unavailable = gaps; this.publish(); }
   session(): S { return structuredClone(this.s); }
+  /** The service's health as the plugin last saw it. */
+  setReach(service: S["settings"]["service"]) { this.s.settings.service = service; this.publish(); }
+  /** Other settings the plugin fills in, e.g. a subscription's reported `limits`. */
+  setSettings(patch: Partial<S["settings"]>) { this.s.settings = { ...this.s.settings, ...patch }; this.publish(); }
 
   onEvent(fn: (e: PluginEvent) => void) { this.listeners.push(fn); }
 
@@ -313,6 +327,42 @@ export class MockPlugin implements Bridge {
         return this.ok();
       }
       case "dragEntry": return this.ok(false);
+      case "listProviders":
+        this.later(() => this.emit({ type: "providers", providers: MOCK_PROVIDERS, error: null }), 30);
+        return this.ok(false);
+      case "signIn": {
+        const g = gapReply("apiKey");
+        if (g) return g;
+        if (!this.opts.byok) return this.error("unavailable", "Using your own account or key is turned off.");
+        if (this.signingIn) return this.error("busy", "A sign-in is already running. Finish or cancel it first.");
+        const base = { provider: c.provider, url: null, instructions: null, code: null, prompt: null, info: null, error: null };
+        this.signingIn = { ...base, stage: "starting" };
+        this.emit({ type: "signIn", signIn: this.signingIn });
+        this.later(() => {
+          if (!this.signingIn) return;
+          this.signingIn = {
+            ...base, stage: "waiting", url: `https://sign-in.example/${c.provider}`,
+            prompt: { promptId: "mock-code", kind: "code", message: "Paste the address your browser ends on", placeholder: "http://127.0.0.1:1455/auth/callback?...", options: null },
+          };
+          this.emit({ type: "signIn", signIn: this.signingIn });
+        }, 30);
+        return this.ok(false);
+      }
+      case "signInReply": {
+        const run = this.signingIn;
+        if (!run?.prompt || run.prompt.promptId !== c.promptId) return this.error("bad_request", "The sign-in isn't waiting on that answer.");
+        this.signingIn = null;
+        this.keys.add(run.provider);
+        this.s.settings.hasKey = !!this.s.settings.provider && this.keys.has(this.s.settings.provider.provider);
+        this.later(() => { this.emit({ type: "signIn", signIn: { ...run, stage: "done", prompt: null } }); this.publish(); }, 30);
+        return this.ok(false);
+      }
+      case "cancelSignIn": {
+        const run = this.signingIn;
+        this.signingIn = null;
+        if (run) this.emit({ type: "signIn", signIn: { ...run, stage: "cancelled", prompt: null } });
+        return this.ok(false);
+      }
     }
   }
 

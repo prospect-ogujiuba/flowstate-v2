@@ -212,13 +212,16 @@ enum class Tonic { C, CSharp, Db, D, DSharp, Eb, E, F, FSharp, Gb, G, GSharp, Ab
 enum class Mode { Major, Minor, Dorian, Phrygian, Lydian, Mixolydian, Locrian, HarmonicMinor, MelodicMinor, MajorPentatonic, MinorPentatonic, Blues };
 enum class DrumVoice { Kick, Snare, Clap, Rim, ClosedHat, PedalHat, OpenHat, LowTom, MidTom, HighTom, Crash, Ride, RideBell, Shaker, Tambourine, Cowbell, CongaHigh, CongaLow, CongaMute, BongoHigh, BongoLow, Clave, TimbaleHigh, TimbaleLow, AgogoHigh, AgogoLow, Cabasa, Guiro, Woodblock, Triangle };
 enum class ErrorCode { BadRequest, UnknownNode, UnknownPart, Busy, Cancelled, Unavailable, Refused, Truncated, InvalidScore, Provider, Network, Internal, Unauthorized, RateLimited };
+enum class SignInPromptKind { Text, Secret, Select, Code };
 enum class CaptureIntent { Continue, Harmonize, AddBass, AddDrums, Answer };
 enum class KeySource { Override, Score, Detected, Default };
 enum class TimeSource { Host, Override, Score, Default };
 enum class NodeKind { Sketch, Initial, Regenerate, Vary, Edit, Tweak, Touch, Library };
 enum class Rating { Up, Down };
 enum class ThreadRole { User, Assistant };
+enum class ServiceReach { Unknown, Connected, Unreachable };
 enum class Feature { Edit, Vary, AddPart, Reroll, Tweak, EditNotes, Capture, Lock, Density, ApiKey };
+enum class SignInStage { Starting, Waiting, Done, Failed, Cancelled };
 enum class GenerationStage { Planning, Streaming };
 enum class CatalogOrigin { Library, Ai };
 enum class Groove { Straight, Swing, Triplet };
@@ -246,6 +249,33 @@ struct ErrorInfo {
 struct ProviderChoice {
     std::string provider;
     std::string model;
+};
+
+struct ProviderModel {
+    std::string id;
+    std::string name;
+};
+
+struct ProviderInfo {
+    std::string id;
+    std::string name;
+    std::optional<std::string> keyLabel;
+    std::optional<std::string> signIn;
+    bool subscription = false;
+    std::vector<ProviderModel> models;
+};
+
+struct SignInChoice {
+    std::string id;
+    std::string label;
+};
+
+struct SignInPrompt {
+    std::string promptId;
+    SignInPromptKind kind = SignInPromptKind::Text;
+    std::string message;
+    std::optional<std::string> placeholder;
+    std::optional<std::vector<SignInChoice>> options;
 };
 
 struct BarRange {
@@ -378,18 +408,38 @@ struct Usage {
     std::optional<std::int64_t> resetsAtMs;
 };
 
+struct UsageWindow {
+    std::string label;
+    double usedPercent = 0.0;
+    std::optional<std::int64_t> resetsAtMs;
+};
+
 struct Settings {
     std::optional<ProviderChoice> provider;
     bool byokEnabled = false;
+    ServiceReach service = ServiceReach::Unknown;
+    std::optional<ProviderChoice> managed;
     bool hasKey = false;
     bool previewSynth = false;
     std::optional<Usage> usage;
+    std::optional<std::vector<UsageWindow>> limits;
     std::string buildId;
 };
 
 struct FeatureGap {
     Feature feature = Feature::Edit;
     std::string reason;
+};
+
+struct SignInState {
+    std::string provider;
+    SignInStage stage = SignInStage::Starting;
+    std::optional<std::string> url;
+    std::optional<std::string> instructions;
+    std::optional<std::string> code;
+    std::optional<SignInPrompt> prompt;
+    std::optional<std::string> info;
+    std::optional<ErrorInfo> error;
 };
 
 struct Generation {
@@ -609,6 +659,19 @@ struct SetApiKey {
     std::optional<std::string> key;
 };
 
+struct ListProviders {};
+
+struct SignIn {
+    std::string provider;
+};
+
+struct SignInReply {
+    std::string promptId;
+    std::string value;
+};
+
+struct CancelSignIn {};
+
 struct StartDrag {
     std::optional<std::string> nodeId;
     std::optional<std::vector<std::string>> partIds;
@@ -641,7 +704,7 @@ struct ReleaseFocus {
     FocusReason reason = FocusReason::Space;
 };
 
-using Command = std::variant<Hello, Generate, Edit, Vary, Reroll, Tweak, EditNotes, AddPart, RemovePart, Cancel, SelectNode, Undo, Redo, RateNode, SetPartState, SetContextOverride, SetAudition, SetMidiOut, SetPreviewSynth, SetProvider, SetApiKey, StartDrag, ExportMidi, ReleaseFocus, SearchCatalog, PreviewEntry, UseEntry, DragEntry>;
+using Command = std::variant<Hello, Generate, Edit, Vary, Reroll, Tweak, EditNotes, AddPart, RemovePart, Cancel, SelectNode, Undo, Redo, RateNode, SetPartState, SetContextOverride, SetAudition, SetMidiOut, SetPreviewSynth, SetProvider, SetApiKey, StartDrag, ExportMidi, ReleaseFocus, SearchCatalog, PreviewEntry, UseEntry, DragEntry, ListProviders, SignIn, SignInReply, CancelSignIn>;
 
 struct Reply {
     bool ok = false;
@@ -684,7 +747,16 @@ struct Notice {
     std::string message;
 };
 
-using PluginEvent = std::variant<SessionChanged, TransportTick, GenerationStarted, PartReady, GenerationDone, GenerationFailed, Notice>;
+struct ProvidersListed {
+    std::optional<std::vector<ProviderInfo>> providers;
+    std::optional<ErrorInfo> error;
+};
+
+struct SignInChanged {
+    SignInState signIn;
+};
+
+using PluginEvent = std::variant<SessionChanged, TransportTick, GenerationStarted, PartReady, GenerationDone, GenerationFailed, Notice, ProvidersListed, SignInChanged>;
 
 struct Reference {
     json score;
@@ -698,6 +770,20 @@ struct PlanRequest {
     std::optional<json> keep;
     std::optional<Reference> reference;
     std::optional<ProviderChoice> provider;
+};
+
+struct ProviderList {
+    std::vector<ProviderInfo> providers;
+};
+
+struct SignInRequest {
+    std::string provider;
+};
+
+struct SignInAnswer {
+    std::string loginId;
+    std::string promptId;
+    std::string value;
 };
 
 struct HistoryStep {
@@ -742,7 +828,39 @@ struct ServiceError {
     ErrorInfo error;
 };
 
-using ServiceEvent = std::variant<ScoreHeader, PartStarted, PartDone, AssistantMessage, ScoreDone, ServiceError>;
+struct UsageReport {
+    std::string provider;
+    std::vector<UsageWindow> windows;
+};
+
+struct SignInStarted {
+    std::string loginId;
+};
+
+struct SignInUrl {
+    std::string url;
+    std::optional<std::string> instructions;
+};
+
+struct SignInCode {
+    std::string code;
+    std::string url;
+};
+
+struct SignInAsk {
+    SignInPrompt prompt;
+};
+
+struct SignInInfo {
+    std::string message;
+};
+
+struct SignedIn {
+    std::string provider;
+    std::string key;
+};
+
+using ServiceEvent = std::variant<ScoreHeader, PartStarted, PartDone, AssistantMessage, ScoreDone, ServiceError, UsageReport, SignInStarted, SignInUrl, SignInCode, SignInAsk, SignInInfo, SignedIn>;
 
 struct ServiceFeatures {
     bool byok = false;
@@ -752,6 +870,7 @@ struct Health {
     std::string version;
     bool ok = false;
     ServiceFeatures features;
+    std::optional<ProviderChoice> managed;
 };
 
 const char* toString(Role value);
@@ -774,6 +893,10 @@ const char* toString(ErrorCode value);
 std::optional<ErrorCode> parseErrorCode(std::string_view text);
 void to_json(json& j, ErrorCode value);
 void from_json(const json& j, ErrorCode& value);
+const char* toString(SignInPromptKind value);
+std::optional<SignInPromptKind> parseSignInPromptKind(std::string_view text);
+void to_json(json& j, SignInPromptKind value);
+void from_json(const json& j, SignInPromptKind& value);
 const char* toString(CaptureIntent value);
 std::optional<CaptureIntent> parseCaptureIntent(std::string_view text);
 void to_json(json& j, CaptureIntent value);
@@ -798,10 +921,18 @@ const char* toString(ThreadRole value);
 std::optional<ThreadRole> parseThreadRole(std::string_view text);
 void to_json(json& j, ThreadRole value);
 void from_json(const json& j, ThreadRole& value);
+const char* toString(ServiceReach value);
+std::optional<ServiceReach> parseServiceReach(std::string_view text);
+void to_json(json& j, ServiceReach value);
+void from_json(const json& j, ServiceReach& value);
 const char* toString(Feature value);
 std::optional<Feature> parseFeature(std::string_view text);
 void to_json(json& j, Feature value);
 void from_json(const json& j, Feature& value);
+const char* toString(SignInStage value);
+std::optional<SignInStage> parseSignInStage(std::string_view text);
+void to_json(json& j, SignInStage value);
+void from_json(const json& j, SignInStage& value);
 const char* toString(GenerationStage value);
 std::optional<GenerationStage> parseGenerationStage(std::string_view text);
 void to_json(json& j, GenerationStage value);
@@ -836,6 +967,14 @@ void to_json(json& j, const ErrorInfo& value);
 void from_json(const json& j, ErrorInfo& value);
 void to_json(json& j, const ProviderChoice& value);
 void from_json(const json& j, ProviderChoice& value);
+void to_json(json& j, const ProviderModel& value);
+void from_json(const json& j, ProviderModel& value);
+void to_json(json& j, const ProviderInfo& value);
+void from_json(const json& j, ProviderInfo& value);
+void to_json(json& j, const SignInChoice& value);
+void from_json(const json& j, SignInChoice& value);
+void to_json(json& j, const SignInPrompt& value);
+void from_json(const json& j, SignInPrompt& value);
 void to_json(json& j, const BarRange& value);
 void from_json(const json& j, BarRange& value);
 void to_json(json& j, const LoopRange& value);
@@ -868,10 +1007,14 @@ void to_json(json& j, const Clip& value);
 void from_json(const json& j, Clip& value);
 void to_json(json& j, const Usage& value);
 void from_json(const json& j, Usage& value);
+void to_json(json& j, const UsageWindow& value);
+void from_json(const json& j, UsageWindow& value);
 void to_json(json& j, const Settings& value);
 void from_json(const json& j, Settings& value);
 void to_json(json& j, const FeatureGap& value);
 void from_json(const json& j, FeatureGap& value);
+void to_json(json& j, const SignInState& value);
+void from_json(const json& j, SignInState& value);
 void to_json(json& j, const Generation& value);
 void from_json(const json& j, Generation& value);
 void to_json(json& j, const ClipCredit& value);
@@ -938,6 +1081,14 @@ void to_json(json& j, const SetProvider& value);
 void from_json(const json& j, SetProvider& value);
 void to_json(json& j, const SetApiKey& value);
 void from_json(const json& j, SetApiKey& value);
+void to_json(json& j, const ListProviders& value);
+void from_json(const json& j, ListProviders& value);
+void to_json(json& j, const SignIn& value);
+void from_json(const json& j, SignIn& value);
+void to_json(json& j, const SignInReply& value);
+void from_json(const json& j, SignInReply& value);
+void to_json(json& j, const CancelSignIn& value);
+void from_json(const json& j, CancelSignIn& value);
 void to_json(json& j, const StartDrag& value);
 void from_json(const json& j, StartDrag& value);
 void to_json(json& j, const ExportMidi& value);
@@ -974,6 +1125,10 @@ void to_json(json& j, const GenerationFailed& value);
 void from_json(const json& j, GenerationFailed& value);
 void to_json(json& j, const Notice& value);
 void from_json(const json& j, Notice& value);
+void to_json(json& j, const ProvidersListed& value);
+void from_json(const json& j, ProvidersListed& value);
+void to_json(json& j, const SignInChanged& value);
+void from_json(const json& j, SignInChanged& value);
 template <typename U>
     requires std::is_same_v<U, PluginEvent>
 void to_json(json& j, const U& value);
@@ -984,6 +1139,12 @@ void to_json(json& j, const Reference& value);
 void from_json(const json& j, Reference& value);
 void to_json(json& j, const PlanRequest& value);
 void from_json(const json& j, PlanRequest& value);
+void to_json(json& j, const ProviderList& value);
+void from_json(const json& j, ProviderList& value);
+void to_json(json& j, const SignInRequest& value);
+void from_json(const json& j, SignInRequest& value);
+void to_json(json& j, const SignInAnswer& value);
+void from_json(const json& j, SignInAnswer& value);
 void to_json(json& j, const HistoryStep& value);
 void from_json(const json& j, HistoryStep& value);
 void to_json(json& j, const EditRequest& value);
@@ -1000,6 +1161,20 @@ void to_json(json& j, const ScoreDone& value);
 void from_json(const json& j, ScoreDone& value);
 void to_json(json& j, const ServiceError& value);
 void from_json(const json& j, ServiceError& value);
+void to_json(json& j, const UsageReport& value);
+void from_json(const json& j, UsageReport& value);
+void to_json(json& j, const SignInStarted& value);
+void from_json(const json& j, SignInStarted& value);
+void to_json(json& j, const SignInUrl& value);
+void from_json(const json& j, SignInUrl& value);
+void to_json(json& j, const SignInCode& value);
+void from_json(const json& j, SignInCode& value);
+void to_json(json& j, const SignInAsk& value);
+void from_json(const json& j, SignInAsk& value);
+void to_json(json& j, const SignInInfo& value);
+void from_json(const json& j, SignInInfo& value);
+void to_json(json& j, const SignedIn& value);
+void from_json(const json& j, SignedIn& value);
 template <typename U>
     requires std::is_same_v<U, ServiceEvent>
 void to_json(json& j, const U& value);
@@ -1266,6 +1441,33 @@ inline void from_json(const json& j, ErrorCode& value) {
     value = *parsed;
 }
 
+inline const char* toString(SignInPromptKind value) {
+    switch (value) {
+        case SignInPromptKind::Text: return "text";
+        case SignInPromptKind::Secret: return "secret";
+        case SignInPromptKind::Select: return "select";
+        case SignInPromptKind::Code: return "code";
+    }
+    return "?";
+}
+
+inline std::optional<SignInPromptKind> parseSignInPromptKind(std::string_view text) {
+    if (text == "text") return SignInPromptKind::Text;
+    if (text == "secret") return SignInPromptKind::Secret;
+    if (text == "select") return SignInPromptKind::Select;
+    if (text == "code") return SignInPromptKind::Code;
+    return std::nullopt;
+}
+
+inline void to_json(json& j, SignInPromptKind value) { j = toString(value); }
+
+inline void from_json(const json& j, SignInPromptKind& value) {
+    if (!j.is_string()) throw ParseError("", "expected a string");
+    const auto parsed = parseSignInPromptKind(j.get_ref<const std::string&>());
+    if (!parsed) throw ParseError("", "unknown signInPromptKind '" + j.get<std::string>() + "'");
+    value = *parsed;
+}
+
 inline const char* toString(CaptureIntent value) {
     switch (value) {
         case CaptureIntent::Continue: return "continue";
@@ -1430,6 +1632,31 @@ inline void from_json(const json& j, ThreadRole& value) {
     value = *parsed;
 }
 
+inline const char* toString(ServiceReach value) {
+    switch (value) {
+        case ServiceReach::Unknown: return "unknown";
+        case ServiceReach::Connected: return "connected";
+        case ServiceReach::Unreachable: return "unreachable";
+    }
+    return "?";
+}
+
+inline std::optional<ServiceReach> parseServiceReach(std::string_view text) {
+    if (text == "unknown") return ServiceReach::Unknown;
+    if (text == "connected") return ServiceReach::Connected;
+    if (text == "unreachable") return ServiceReach::Unreachable;
+    return std::nullopt;
+}
+
+inline void to_json(json& j, ServiceReach value) { j = toString(value); }
+
+inline void from_json(const json& j, ServiceReach& value) {
+    if (!j.is_string()) throw ParseError("", "expected a string");
+    const auto parsed = parseServiceReach(j.get_ref<const std::string&>());
+    if (!parsed) throw ParseError("", "unknown serviceReach '" + j.get<std::string>() + "'");
+    value = *parsed;
+}
+
 inline const char* toString(Feature value) {
     switch (value) {
         case Feature::Edit: return "edit";
@@ -1466,6 +1693,35 @@ inline void from_json(const json& j, Feature& value) {
     if (!j.is_string()) throw ParseError("", "expected a string");
     const auto parsed = parseFeature(j.get_ref<const std::string&>());
     if (!parsed) throw ParseError("", "unknown feature '" + j.get<std::string>() + "'");
+    value = *parsed;
+}
+
+inline const char* toString(SignInStage value) {
+    switch (value) {
+        case SignInStage::Starting: return "starting";
+        case SignInStage::Waiting: return "waiting";
+        case SignInStage::Done: return "done";
+        case SignInStage::Failed: return "failed";
+        case SignInStage::Cancelled: return "cancelled";
+    }
+    return "?";
+}
+
+inline std::optional<SignInStage> parseSignInStage(std::string_view text) {
+    if (text == "starting") return SignInStage::Starting;
+    if (text == "waiting") return SignInStage::Waiting;
+    if (text == "done") return SignInStage::Done;
+    if (text == "failed") return SignInStage::Failed;
+    if (text == "cancelled") return SignInStage::Cancelled;
+    return std::nullopt;
+}
+
+inline void to_json(json& j, SignInStage value) { j = toString(value); }
+
+inline void from_json(const json& j, SignInStage& value) {
+    if (!j.is_string()) throw ParseError("", "expected a string");
+    const auto parsed = parseSignInStage(j.get_ref<const std::string&>());
+    if (!parsed) throw ParseError("", "unknown signInStage '" + j.get<std::string>() + "'");
     value = *parsed;
 }
 
@@ -1692,6 +1948,68 @@ inline void from_json(const json& j, ProviderChoice& value) {
     detail::expectObject(j);
     detail::read(j, "provider", value.provider);
     detail::read(j, "model", value.model);
+}
+
+inline void to_json(json& j, const ProviderModel& value) {
+    j = json::object();
+    j["id"] = detail::encode(value.id);
+    j["name"] = detail::encode(value.name);
+}
+
+inline void from_json(const json& j, ProviderModel& value) {
+    detail::expectObject(j);
+    detail::read(j, "id", value.id);
+    detail::read(j, "name", value.name);
+}
+
+inline void to_json(json& j, const ProviderInfo& value) {
+    j = json::object();
+    j["id"] = detail::encode(value.id);
+    j["name"] = detail::encode(value.name);
+    j["keyLabel"] = detail::encode(value.keyLabel);
+    j["signIn"] = detail::encode(value.signIn);
+    j["subscription"] = detail::encode(value.subscription);
+    j["models"] = detail::encode(value.models);
+}
+
+inline void from_json(const json& j, ProviderInfo& value) {
+    detail::expectObject(j);
+    detail::read(j, "id", value.id);
+    detail::read(j, "name", value.name);
+    detail::read(j, "keyLabel", value.keyLabel);
+    detail::read(j, "signIn", value.signIn);
+    detail::read(j, "subscription", value.subscription);
+    detail::read(j, "models", value.models);
+}
+
+inline void to_json(json& j, const SignInChoice& value) {
+    j = json::object();
+    j["id"] = detail::encode(value.id);
+    j["label"] = detail::encode(value.label);
+}
+
+inline void from_json(const json& j, SignInChoice& value) {
+    detail::expectObject(j);
+    detail::read(j, "id", value.id);
+    detail::read(j, "label", value.label);
+}
+
+inline void to_json(json& j, const SignInPrompt& value) {
+    j = json::object();
+    j["promptId"] = detail::encode(value.promptId);
+    j["kind"] = detail::encode(value.kind);
+    j["message"] = detail::encode(value.message);
+    j["placeholder"] = detail::encode(value.placeholder);
+    j["options"] = detail::encode(value.options);
+}
+
+inline void from_json(const json& j, SignInPrompt& value) {
+    detail::expectObject(j);
+    detail::read(j, "promptId", value.promptId);
+    detail::read(j, "kind", value.kind);
+    detail::read(j, "message", value.message);
+    detail::read(j, "placeholder", value.placeholder);
+    detail::read(j, "options", value.options);
 }
 
 inline void to_json(json& j, const BarRange& value) {
@@ -2016,13 +2334,32 @@ inline void from_json(const json& j, Usage& value) {
     detail::checkRange("resetsAtMs", value.resetsAtMs, 0, std::nullopt);
 }
 
+inline void to_json(json& j, const UsageWindow& value) {
+    j = json::object();
+    j["label"] = detail::encode(value.label);
+    j["usedPercent"] = detail::encode(value.usedPercent);
+    j["resetsAtMs"] = detail::encode(value.resetsAtMs);
+}
+
+inline void from_json(const json& j, UsageWindow& value) {
+    detail::expectObject(j);
+    detail::read(j, "label", value.label);
+    detail::read(j, "usedPercent", value.usedPercent);
+    detail::checkRange("usedPercent", value.usedPercent, 0, 100);
+    detail::read(j, "resetsAtMs", value.resetsAtMs);
+    detail::checkRange("resetsAtMs", value.resetsAtMs, 0, std::nullopt);
+}
+
 inline void to_json(json& j, const Settings& value) {
     j = json::object();
     j["provider"] = detail::encode(value.provider);
     j["byokEnabled"] = detail::encode(value.byokEnabled);
+    j["service"] = detail::encode(value.service);
+    j["managed"] = detail::encode(value.managed);
     j["hasKey"] = detail::encode(value.hasKey);
     j["previewSynth"] = detail::encode(value.previewSynth);
     j["usage"] = detail::encode(value.usage);
+    j["limits"] = detail::encode(value.limits);
     j["buildId"] = detail::encode(value.buildId);
 }
 
@@ -2030,9 +2367,12 @@ inline void from_json(const json& j, Settings& value) {
     detail::expectObject(j);
     detail::read(j, "provider", value.provider);
     detail::read(j, "byokEnabled", value.byokEnabled);
+    detail::read(j, "service", value.service);
+    detail::read(j, "managed", value.managed);
     detail::read(j, "hasKey", value.hasKey);
     detail::read(j, "previewSynth", value.previewSynth);
     detail::read(j, "usage", value.usage);
+    detail::read(j, "limits", value.limits);
     detail::read(j, "buildId", value.buildId);
 }
 
@@ -2046,6 +2386,30 @@ inline void from_json(const json& j, FeatureGap& value) {
     detail::expectObject(j);
     detail::read(j, "feature", value.feature);
     detail::read(j, "reason", value.reason);
+}
+
+inline void to_json(json& j, const SignInState& value) {
+    j = json::object();
+    j["provider"] = detail::encode(value.provider);
+    j["stage"] = detail::encode(value.stage);
+    j["url"] = detail::encode(value.url);
+    j["instructions"] = detail::encode(value.instructions);
+    j["code"] = detail::encode(value.code);
+    j["prompt"] = detail::encode(value.prompt);
+    j["info"] = detail::encode(value.info);
+    j["error"] = detail::encode(value.error);
+}
+
+inline void from_json(const json& j, SignInState& value) {
+    detail::expectObject(j);
+    detail::read(j, "provider", value.provider);
+    detail::read(j, "stage", value.stage);
+    detail::read(j, "url", value.url);
+    detail::read(j, "instructions", value.instructions);
+    detail::read(j, "code", value.code);
+    detail::read(j, "prompt", value.prompt);
+    detail::read(j, "info", value.info);
+    detail::read(j, "error", value.error);
 }
 
 inline void to_json(json& j, const Generation& value) {
@@ -2621,6 +2985,52 @@ inline void from_json(const json& j, SetApiKey& value) {
     detail::read(j, "key", value.key);
 }
 
+inline void to_json(json& j, [[maybe_unused]] const ListProviders& value) {
+    j = json::object();
+    j["type"] = "listProviders";
+}
+
+inline void from_json(const json& j, [[maybe_unused]] ListProviders& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "listProviders");
+}
+
+inline void to_json(json& j, const SignIn& value) {
+    j = json::object();
+    j["type"] = "signIn";
+    j["provider"] = detail::encode(value.provider);
+}
+
+inline void from_json(const json& j, SignIn& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "signIn");
+    detail::read(j, "provider", value.provider);
+}
+
+inline void to_json(json& j, const SignInReply& value) {
+    j = json::object();
+    j["type"] = "signInReply";
+    j["promptId"] = detail::encode(value.promptId);
+    j["value"] = detail::encode(value.value);
+}
+
+inline void from_json(const json& j, SignInReply& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "signInReply");
+    detail::read(j, "promptId", value.promptId);
+    detail::read(j, "value", value.value);
+}
+
+inline void to_json(json& j, [[maybe_unused]] const CancelSignIn& value) {
+    j = json::object();
+    j["type"] = "cancelSignIn";
+}
+
+inline void from_json(const json& j, [[maybe_unused]] CancelSignIn& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "cancelSignIn");
+}
+
 inline void to_json(json& j, const StartDrag& value) {
     j = json::object();
     j["type"] = "startDrag";
@@ -2891,6 +3301,30 @@ void from_json(const json& j, U& value) {
         value = std::move(member);
         return;
     }
+    if (tag == "listProviders") {
+        ListProviders member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
+    if (tag == "signIn") {
+        SignIn member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
+    if (tag == "signInReply") {
+        SignInReply member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
+    if (tag == "cancelSignIn") {
+        CancelSignIn member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
     throw ParseError("type", "unknown value '" + tag + "'");
 }
 
@@ -3006,6 +3440,32 @@ inline void from_json(const json& j, Notice& value) {
     detail::read(j, "message", value.message);
 }
 
+inline void to_json(json& j, const ProvidersListed& value) {
+    j = json::object();
+    j["type"] = "providers";
+    j["providers"] = detail::encode(value.providers);
+    j["error"] = detail::encode(value.error);
+}
+
+inline void from_json(const json& j, ProvidersListed& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "providers");
+    detail::read(j, "providers", value.providers);
+    detail::read(j, "error", value.error);
+}
+
+inline void to_json(json& j, const SignInChanged& value) {
+    j = json::object();
+    j["type"] = "signIn";
+    j["signIn"] = detail::encode(value.signIn);
+}
+
+inline void from_json(const json& j, SignInChanged& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "signIn");
+    detail::read(j, "signIn", value.signIn);
+}
+
 template <typename U>
     requires std::is_same_v<U, PluginEvent>
 void to_json(json& j, const U& value) {
@@ -3058,6 +3518,18 @@ void from_json(const json& j, U& value) {
         value = std::move(member);
         return;
     }
+    if (tag == "providers") {
+        ProvidersListed member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
+    if (tag == "signIn") {
+        SignInChanged member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
     throw ParseError("type", "unknown value '" + tag + "'");
 }
 
@@ -3093,6 +3565,46 @@ inline void from_json(const json& j, PlanRequest& value) {
     detail::read(j, "keep", value.keep);
     detail::read(j, "reference", value.reference);
     detail::read(j, "provider", value.provider);
+}
+
+inline void to_json(json& j, const ProviderList& value) {
+    j = json::object();
+    j["protocol"] = "flowstate.bridge.v0";
+    j["providers"] = detail::encode(value.providers);
+}
+
+inline void from_json(const json& j, ProviderList& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "protocol", "flowstate.bridge.v0");
+    detail::read(j, "providers", value.providers);
+}
+
+inline void to_json(json& j, const SignInRequest& value) {
+    j = json::object();
+    j["protocol"] = "flowstate.bridge.v0";
+    j["provider"] = detail::encode(value.provider);
+}
+
+inline void from_json(const json& j, SignInRequest& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "protocol", "flowstate.bridge.v0");
+    detail::read(j, "provider", value.provider);
+}
+
+inline void to_json(json& j, const SignInAnswer& value) {
+    j = json::object();
+    j["protocol"] = "flowstate.bridge.v0";
+    j["loginId"] = detail::encode(value.loginId);
+    j["promptId"] = detail::encode(value.promptId);
+    j["value"] = detail::encode(value.value);
+}
+
+inline void from_json(const json& j, SignInAnswer& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "protocol", "flowstate.bridge.v0");
+    detail::read(j, "loginId", value.loginId);
+    detail::read(j, "promptId", value.promptId);
+    detail::read(j, "value", value.value);
 }
 
 inline void to_json(json& j, const HistoryStep& value) {
@@ -3209,6 +3721,98 @@ inline void from_json(const json& j, ServiceError& value) {
     detail::read(j, "error", value.error);
 }
 
+inline void to_json(json& j, const UsageReport& value) {
+    j = json::object();
+    j["type"] = "usage";
+    j["provider"] = detail::encode(value.provider);
+    j["windows"] = detail::encode(value.windows);
+}
+
+inline void from_json(const json& j, UsageReport& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "usage");
+    detail::read(j, "provider", value.provider);
+    detail::read(j, "windows", value.windows);
+}
+
+inline void to_json(json& j, const SignInStarted& value) {
+    j = json::object();
+    j["type"] = "signInStarted";
+    j["loginId"] = detail::encode(value.loginId);
+}
+
+inline void from_json(const json& j, SignInStarted& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "signInStarted");
+    detail::read(j, "loginId", value.loginId);
+}
+
+inline void to_json(json& j, const SignInUrl& value) {
+    j = json::object();
+    j["type"] = "signInUrl";
+    j["url"] = detail::encode(value.url);
+    j["instructions"] = detail::encode(value.instructions);
+}
+
+inline void from_json(const json& j, SignInUrl& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "signInUrl");
+    detail::read(j, "url", value.url);
+    detail::read(j, "instructions", value.instructions);
+}
+
+inline void to_json(json& j, const SignInCode& value) {
+    j = json::object();
+    j["type"] = "signInCode";
+    j["code"] = detail::encode(value.code);
+    j["url"] = detail::encode(value.url);
+}
+
+inline void from_json(const json& j, SignInCode& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "signInCode");
+    detail::read(j, "code", value.code);
+    detail::read(j, "url", value.url);
+}
+
+inline void to_json(json& j, const SignInAsk& value) {
+    j = json::object();
+    j["type"] = "signInPrompt";
+    j["prompt"] = detail::encode(value.prompt);
+}
+
+inline void from_json(const json& j, SignInAsk& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "signInPrompt");
+    detail::read(j, "prompt", value.prompt);
+}
+
+inline void to_json(json& j, const SignInInfo& value) {
+    j = json::object();
+    j["type"] = "signInInfo";
+    j["message"] = detail::encode(value.message);
+}
+
+inline void from_json(const json& j, SignInInfo& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "signInInfo");
+    detail::read(j, "message", value.message);
+}
+
+inline void to_json(json& j, const SignedIn& value) {
+    j = json::object();
+    j["type"] = "signedIn";
+    j["provider"] = detail::encode(value.provider);
+    j["key"] = detail::encode(value.key);
+}
+
+inline void from_json(const json& j, SignedIn& value) {
+    detail::expectObject(j);
+    detail::expectLiteral(j, "type", "signedIn");
+    detail::read(j, "provider", value.provider);
+    detail::read(j, "key", value.key);
+}
+
 template <typename U>
     requires std::is_same_v<U, ServiceEvent>
 void to_json(json& j, const U& value) {
@@ -3255,6 +3859,48 @@ void from_json(const json& j, U& value) {
         value = std::move(member);
         return;
     }
+    if (tag == "usage") {
+        UsageReport member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
+    if (tag == "signInStarted") {
+        SignInStarted member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
+    if (tag == "signInUrl") {
+        SignInUrl member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
+    if (tag == "signInCode") {
+        SignInCode member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
+    if (tag == "signInPrompt") {
+        SignInAsk member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
+    if (tag == "signInInfo") {
+        SignInInfo member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
+    if (tag == "signedIn") {
+        SignedIn member;
+        from_json(j, member);
+        value = std::move(member);
+        return;
+    }
     throw ParseError("type", "unknown value '" + tag + "'");
 }
 
@@ -3274,6 +3920,7 @@ inline void to_json(json& j, const Health& value) {
     j["version"] = detail::encode(value.version);
     j["ok"] = detail::encode(value.ok);
     j["features"] = detail::encode(value.features);
+    j["managed"] = detail::encode(value.managed);
 }
 
 inline void from_json(const json& j, Health& value) {
@@ -3282,6 +3929,7 @@ inline void from_json(const json& j, Health& value) {
     detail::read(j, "version", value.version);
     detail::read(j, "ok", value.ok);
     detail::read(j, "features", value.features);
+    detail::read(j, "managed", value.managed);
 }
 
 }  // namespace flowstate::bridge

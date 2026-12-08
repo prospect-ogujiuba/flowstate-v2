@@ -384,6 +384,9 @@ fb::Session Session::view(const HostSnapshot& host, int captureBars) const {
     s.settings.provider = provider_;
     // The controller fills in the release flag and the keychain's answer (P1-12).
     s.settings.byokEnabled = false;
+    s.settings.service = fb::ServiceReach::Unknown;
+    s.settings.managed = std::nullopt;
+    s.settings.limits = std::nullopt;
     s.settings.hasKey = false;
     s.settings.previewSynth = previewSynth_;
     s.settings.buildId = buildId_;

@@ -14,6 +14,8 @@ type Mock = {
   emit(event: unknown): void;
   setHost(patch: Record<string, unknown>): void;
   setGaps(gaps: { feature: string; reason: string }[]): void;
+  setReach(service: "unknown" | "connected" | "unreachable"): void;
+  setSettings(patch: Record<string, unknown>): void;
 };
 type MockWindow = { __flowstateMock: Mock };
 
@@ -230,8 +232,18 @@ test("describe -> hear: variations go out as one request; the playhead follows t
   await expect(page.locator("#st-thread").getByRole("article", { name: "Gospel 6/8" })).toHaveCount(3);
 
   await page.evaluate(() => (window as unknown as MockWindow).__flowstateMock.setHost({ playing: true, positionPpq: 6 }));
-  await expect(page.getByText(/Bar \d+ · beat \d+ · 92 bpm/)).toBeVisible();
+  // The bar in the idea as it loops, not the host song bar.
+  await expect(page.getByText(/Bar [1-8] of \d+ · beat \d+ · 92 bpm/)).toBeVisible();
   await expect(page.getByRole("img", { name: /Loop position \d+%/ })).toBeVisible();
+});
+
+test("the connection meter follows the service's health checks", async ({ page }) => {
+  await open(page);
+  await expect(page.getByRole("img", { name: "AI service connected" })).toBeVisible();
+  await page.evaluate(() => (window as unknown as MockWindow).__flowstateMock.setReach("unreachable"));
+  await expect(page.getByRole("img", { name: "Can't reach the AI service" })).toBeVisible();
+  await page.evaluate(() => (window as unknown as MockWindow).__flowstateMock.setReach("connected"));
+  await expect(page.getByRole("img", { name: "AI service connected" })).toBeVisible();
 });
 
 test("a failed generation says why and marks the service", async ({ page }) => {
@@ -768,7 +780,7 @@ test("settings: provider and model, BYOK key, preview synth, build ID", async ({
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "Settings" });
   await sheet.getByRole("combobox", { name: "Provider" }).selectOption("openrouter");
-  await sheet.getByRole("textbox", { name: "Model" }).fill("openai/gpt-5.5");
+  await sheet.getByRole("combobox", { name: "Model" }).selectOption("openai/gpt-5.5");
   await sheet.getByRole("button", { name: "Use this model" }).click();
   expect(await lastOf(page, "setProvider")).toEqual({ type: "setProvider", provider: { provider: "openrouter", model: "openai/gpt-5.5" } });
   await expect(sheet.getByText("Now: openrouter • openai/gpt-5.5")).toBeVisible();
@@ -780,9 +792,9 @@ test("settings: provider and model, BYOK key, preview synth, build ID", async ({
   await save.focus();
   await page.keyboard.press("Enter");
   expect(await lastOf(page, "setApiKey")).toEqual({ type: "setApiKey", provider: "openrouter", key: "sk-or-secret" });
-  await expect(key).toHaveValue("");
-  await expect(key).toHaveAttribute("placeholder", /A key is stored/);
-  await expect(sheet.getByRole("button", { name: "Remove key" })).toBeVisible();
+  // Connected: Sign out replaces the key field.
+  await expect(sheet.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await expect(key).toHaveCount(0);
 
   await sheet.getByRole("switch", { name: /Preview synth/ }).click();
   expect(await lastOf(page, "setPreviewSynth")).toEqual({ type: "setPreviewSynth", enabled: false });
@@ -800,21 +812,21 @@ test("settings: the key is sent once and never shown again; it is removed for it
   await page.getByRole("button", { name: "Account and usage" }).click();
   const sheet = page.getByRole("dialog", { name: "Settings" });
   await sheet.getByRole("combobox", { name: "Provider" }).selectOption("openai");
-  await sheet.getByRole("textbox", { name: "Model" }).fill("gpt-5.5");
+  await sheet.getByRole("combobox", { name: "Model" }).selectOption("gpt-5.5");
   await sheet.getByRole("button", { name: "Use this model" }).click();
   const key = sheet.getByLabel("Your API key", { exact: true });
   await key.fill("sk-test-123");
   await sheet.getByRole("button", { name: "Save key" }).click();
   expect(await lastOf(page, "setApiKey")).toEqual({ type: "setApiKey", provider: "openai", key: "sk-test-123" });
-  await expect(key).toHaveValue("");
+  await expect(key).toHaveCount(0);
 
   // Another provider in the picker isn't the one with the key: nothing to remove there.
-  await sheet.getByRole("combobox", { name: "Provider" }).selectOption("google");
-  await expect(sheet.getByRole("button", { name: "Remove key" })).toHaveCount(0);
+  await sheet.getByRole("combobox", { name: "Provider" }).selectOption("deepseek");
+  await expect(sheet.getByRole("button", { name: "Sign out" })).toHaveCount(0);
   await sheet.getByRole("combobox", { name: "Provider" }).selectOption("openai");
-  await sheet.getByRole("button", { name: "Remove key" }).click();
+  await sheet.getByRole("button", { name: "Sign out" }).click();
   expect(await lastOf(page, "setApiKey")).toEqual({ type: "setApiKey", provider: "openai", key: null });
-  await expect(sheet.getByRole("button", { name: "Remove key" })).toHaveCount(0);
+  await expect(sheet.getByRole("button", { name: "Sign out" })).toHaveCount(0);
 });
 
 test("settings: a build without a keychain says why the key can't be saved", async ({ page }) => {
@@ -831,6 +843,63 @@ test("settings: a build without a keychain says why the key can't be saved", asy
   await page.keyboard.press("Enter");
   await expect(toast(page, /no OS keychain/)).toBeVisible();
   expect(await sentOf(page, "setApiKey")).toEqual([]);
+});
+
+test("settings: sign in with a provider's own flow; the handle stays in the plugin", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "Settings" });
+  // The list is the service's: every provider pi-ai has, with its own sign-in label.
+  expect(await sentOf(page, "listProviders")).toHaveLength(1);
+  await sheet.getByRole("combobox", { name: "Provider" }).selectOption("openai");
+  await sheet.getByRole("combobox", { name: "Model" }).selectOption("gpt-6-astra");
+  // DeepSeek has no sign-in, only a key.
+  await sheet.getByRole("combobox", { name: "Provider" }).selectOption("deepseek");
+  await expect(sheet.getByRole("button", { name: /^Sign in/ })).toHaveCount(0);
+  await sheet.getByRole("combobox", { name: "Provider" }).selectOption("openai");
+  await sheet.getByRole("combobox", { name: "Model" }).selectOption("gpt-6-astra");
+
+  const signIn = sheet.getByRole("button", { name: "Sign in with ChatGPT" });
+  await signIn.focus();
+  await page.keyboard.press("Enter");
+  expect(await lastOf(page, "signIn")).toEqual({ type: "signIn", provider: "openai" });
+  await expect(sheet.getByText("Finish signing in in your browser.")).toBeVisible();
+  await expect(sheet.getByRole("textbox", { name: /Sign-in page/ })).toHaveValue("https://sign-in.example/openai");
+
+  // A code prompt is the fallback when the browser can't call back.
+  const code = sheet.getByRole("textbox", { name: /Paste the address/ });
+  await code.fill("http://127.0.0.1:1455/auth/callback?code=abc");
+  await sheet.getByRole("button", { name: "Continue" }).click();
+  expect(await lastOf(page, "signInReply")).toEqual({ type: "signInReply", promptId: "mock-code", value: "http://127.0.0.1:1455/auth/callback?code=abc" });
+  await expect(toast(page, /Signed in/)).toBeVisible();
+  // Signing in uses the chosen model at once.
+  expect(await lastOf(page, "setProvider")).toEqual({ type: "setProvider", provider: { provider: "openai", model: "gpt-6-astra" } });
+  await expect(sheet.getByText(/Connected to OpenAI/)).toBeVisible();
+  // Signed in: no second sign-in, no key field.
+  await expect(sheet.getByRole("button", { name: "Sign in with ChatGPT" })).toHaveCount(0);
+  await expect(sheet.getByLabel("Your API key", { exact: true })).toHaveCount(0);
+  await sheet.getByRole("button", { name: "Sign out" }).click();
+  expect(await lastOf(page, "setApiKey")).toEqual({ type: "setApiKey", provider: "openai", key: null });
+
+  // Cancel stops a sign-in.
+  await sheet.getByRole("button", { name: "Sign in with ChatGPT" }).click();
+  await sheet.getByRole("button", { name: "Cancel sign-in" }).click();
+  expect(await sentOf(page, "cancelSignIn")).toHaveLength(1);
+  await expect(sheet.getByRole("button", { name: "Sign in with ChatGPT" })).toBeVisible();
+});
+
+test("settings: names the managed model, and shows a subscription's reported usage", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "Settings" });
+  await expect(sheet.getByText("Now: Flowstate's own AI (deepseek • deepseek-flash)")).toBeVisible();
+  await page.evaluate(() => (window as unknown as MockWindow).__flowstateMock.setSettings({
+    provider: { provider: "openai-codex", model: "gpt-5.6-luna" },
+    limits: [{ label: "5-hour limit", usedPercent: 23.5, resetsAtMs: null }, { label: "Weekly limit", usedPercent: 81, resetsAtMs: null }],
+  }));
+  await expect(sheet.getByText("24% used", { exact: true })).toBeVisible();
+  await expect(sheet.getByText("81% used", { exact: true })).toBeVisible();
+  await expect(sheet.getByText(/From your subscription/)).toBeVisible();
 });
 
 test("settings: the BYOK release flag hides the key field", async ({ page }) => {

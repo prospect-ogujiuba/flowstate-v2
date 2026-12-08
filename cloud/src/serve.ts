@@ -11,6 +11,11 @@ if (!config.access && !["127.0.0.1", "::1", "localhost"].includes(host)) {
   console.error(`Refusing to listen on ${host} without tester tokens: set FLOWSTATE_SERVICE_TOKENS_FILE (cloud/README.md, "Hosting").`);
   process.exit(1);
 }
+// Subscription logins (credentials.ts) are the developer's own: a service with tester tokens must not spend them.
+if (config.access && process.env.FLOWSTATE_PLANNER_CREDENTIALS) {
+  console.error("Refusing to serve testers on a subscription login: unset FLOWSTATE_PLANNER_CREDENTIALS and use API keys.");
+  process.exit(1);
+}
 const server = createService(config);
 
 server.listen(port, host, () => {

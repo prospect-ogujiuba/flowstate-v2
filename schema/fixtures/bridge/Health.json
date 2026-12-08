@@ -6,6 +6,10 @@
       "ok": true,
       "features": {
         "byok": true
+      },
+      "managed": {
+        "provider": "deepseek",
+        "model": "deepseek-flash"
       }
     },
     {
@@ -14,7 +18,8 @@
       "ok": true,
       "features": {
         "byok": false
-      }
+      },
+      "managed": null
     }
   ],
   "invalid": [
@@ -25,7 +30,8 @@
         "version": "0.1.0",
         "features": {
           "byok": true
-        }
+        },
+        "managed": null
       },
       "path": "ok"
     },
@@ -35,7 +41,8 @@
         "protocol": "flowstate.bridge.v0",
         "version": "0.1.0",
         "ok": true,
-        "features": {}
+        "features": {},
+        "managed": null
       },
       "path": "features.byok"
     }

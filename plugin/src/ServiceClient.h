@@ -41,6 +41,16 @@ public:
                                            const std::optional<std::string>& providerKey);
     // GET /v1/health; `done` runs on the message thread, and never after this client is destroyed.
     void checkHealth(HealthFn done);
+
+    // Providers and sign-in (docs/bridge-spec.md, "Providers and sign-in").
+    // An HTTP answer: the status (0 = no answer) and the body.
+    using ResponseFn = std::function<void(int status, std::string body)>;
+    // POST /v1/auth/login: streams the sign-in's events like startPlan. Message thread.
+    std::optional<fb::ErrorInfo> startSignIn(const std::string& streamId, const fb::SignInRequest& request);
+    // GET /v1/providers and POST /v1/auth/answer. `done` runs on the message thread, never after
+    // this client is destroyed. Both send the tester token, only where it may go.
+    void listProviders(ResponseFn done);
+    void answerSignIn(const fb::SignInAnswer& answer, ResponseFn done);
     // Aborts a stream; nothing more is reported for it. Any thread.
     void cancel(const std::string& streamId);
 
@@ -64,6 +74,8 @@ private:
     std::shared_ptr<Shared> shared_;
     std::unique_ptr<Pool> pool_;
     int healthChecks_ = 0;  // names each health check in Shared::open
+    int requests_ = 0;      // names each plain request in Shared::open
+    void request(const char* path, std::optional<std::string> body, ResponseFn done);
 };
 
 }  // namespace flowstate::plugin

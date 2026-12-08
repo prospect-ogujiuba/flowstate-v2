@@ -45,6 +45,27 @@ export const ProviderChoice = def("ProviderChoice", z.object({
   model: z.string(),
 }));
 
+// What pi-ai offers (docs/bridge-spec.md, "Providers and sign-in"): GET /v1/providers.
+export const ProviderModel = def("ProviderModel", z.object({ id: z.string(), name: z.string() }));
+export const ProviderInfo = def("ProviderInfo", z.object({
+  id: z.string().describe("pi-ai provider id"),
+  name: z.string(),
+  keyLabel: z.string().nullable().describe("What its API key is called (\"OpenAI API key\"); null = no key field"),
+  signIn: z.string().nullable().describe("The sign-in button's label (\"Sign in with ChatGPT\"); null = no sign-in"),
+  subscription: z.boolean().describe("Sign-in uses the user's own subscription with that provider"),
+  models: z.array(ProviderModel),
+}));
+
+export const SignInPromptKind = def("SignInPromptKind", z.enum(["text", "secret", "select", "code"]));
+export const SignInChoice = def("SignInChoice", z.object({ id: z.string(), label: z.string() }));
+export const SignInPrompt = def("SignInPrompt", z.object({
+  promptId: z.string(),
+  kind: SignInPromptKind.describe("code: paste the code or the address the browser ends on, when the sign-in can't finish by itself"),
+  message: z.string(),
+  placeholder: z.string().nullable(),
+  options: z.array(SignInChoice).nullable().describe("select only"),
+}));
+
 export const BarRange = def("BarRange", z.object({
   startBar: z.number().int().min(1),
   endBar: z.number().int().min(1).describe("Inclusive"),
@@ -187,12 +208,23 @@ export const Usage = def("Usage", z.object({
   resetsAtMs: EpochMs.nullable(),
 }).describe("From the service, never estimated locally"));
 
+export const ServiceReach = def("ServiceReach", z.enum(["unknown", "connected", "unreachable"]));
+
+export const UsageWindow = def("UsageWindow", z.object({
+  label: z.string().describe("\"5-hour limit\", \"Weekly limit\""),
+  usedPercent: z.number().min(0).max(100),
+  resetsAtMs: EpochMs.nullable(),
+}).describe("One window of a subscription's usage limit, as the provider reported it on the last request"));
+
 export const Settings = def("Settings", z.object({
   provider: ProviderChoice.nullable().describe("null = managed default"),
   byokEnabled: z.boolean().describe("Release flag; read-only for the UI"),
+  service: ServiceReach.describe("The agent service's last health check: unknown until the first one answers"),
+  managed: ProviderChoice.nullable().describe("The model the managed default (`provider: null`) uses, from the service's health; null = not known yet"),
   hasKey: z.boolean().describe("A BYOK key is stored for `provider`; the key itself never crosses the bridge back"),
   previewSynth: z.boolean(),
   usage: Usage.nullable(),
+  limits: z.array(UsageWindow).nullable().describe("The session provider's subscription limits from its last request on this machine; null = not reported"),
   buildId: z.string(),
 }));
 
@@ -203,6 +235,18 @@ export const Feature = def("Feature", z.enum([
 export const FeatureGap = def("FeatureGap", z.object({
   feature: Feature,
   reason: z.string().describe("Why it can't run in this build, for the UI to show"),
+}));
+
+export const SignInStage = def("SignInStage", z.enum(["starting", "waiting", "done", "failed", "cancelled"]));
+export const SignInState = def("SignInState", z.object({
+  provider: z.string(),
+  stage: SignInStage,
+  url: z.string().nullable().describe("The page to sign in on; the plugin also opens it in the browser"),
+  instructions: z.string().nullable(),
+  code: z.string().nullable().describe("A device code to enter on `url`"),
+  prompt: SignInPrompt.nullable().describe("A question the sign-in is waiting on (signInReply answers it)"),
+  info: z.string().nullable(),
+  error: ErrorInfo.nullable(),
 }));
 
 export const GenerationStage = def("GenerationStage", z.enum(["planning", "streaming"]));
@@ -396,6 +440,15 @@ export const SetApiKey = msg("SetApiKey", "setApiKey", {
   provider: z.string(),
   key: z.string().nullable().describe("null = delete. Goes straight to the OS keychain; never logged or saved"),
 });
+export const ListProviders = msg("ListProviders", "listProviders", {});
+export const SignIn = msg("SignIn", "signIn", {
+  provider: z.string().describe("A provider whose ProviderInfo.signIn is set; one sign-in runs at a time"),
+});
+export const SignInReply = msg("SignInReply", "signInReply", {
+  promptId: z.string(),
+  value: z.string().describe("Never logged or saved"),
+});
+export const CancelSignIn = msg("CancelSignIn", "cancelSignIn", {});
 export const StartDrag = msg("StartDrag", "startDrag", {
   nodeId: z.string().nullable().describe("null = the current node (a thread card can drag its own node)"),
   partIds: z.array(z.string()).nullable().describe("null = all parts (multi-track drag)"),
@@ -423,6 +476,7 @@ export const Command = def("Command", z.discriminatedUnion("type", [
   Hello, Generate, Edit, Vary, Reroll, Tweak, EditNotes, AddPart, RemovePart, Cancel, SelectNode,
   Undo, Redo, RateNode, SetPartState, SetContextOverride, SetAudition, SetMidiOut, SetPreviewSynth,
   SetProvider, SetApiKey, StartDrag, ExportMidi, ReleaseFocus, SearchCatalog, PreviewEntry, UseEntry, DragEntry,
+  ListProviders, SignIn, SignInReply, CancelSignIn,
 ]));
 
 export const Reply = def("Reply", z.object({
@@ -448,8 +502,15 @@ export const GenerationFailed = msg("GenerationFailed", "generationFailed", { re
 export const NoticeLevel = def("NoticeLevel", z.enum(["info", "warning", "error"]));
 export const Notice = msg("Notice", "notice", { level: NoticeLevel, message: z.string() });
 
+export const ProvidersListed = msg("ProvidersListed", "providers", {
+  providers: z.array(ProviderInfo).nullable().describe("null = the service couldn't be asked; `error` says why"),
+  error: ErrorInfo.nullable(),
+});
+export const SignInChanged = msg("SignInChanged", "signIn", { signIn: SignInState });
+
 export const PluginEvent = def("PluginEvent", z.discriminatedUnion("type", [
   SessionChanged, TransportTick, GenerationStarted, PartReady, GenerationDone, GenerationFailed, Notice,
+  ProvidersListed, SignInChanged,
 ]));
 
 // ---------- Plugin -> agent service (HTTPS + SSE) ----------
@@ -468,6 +529,23 @@ export const PlanRequest = def("PlanRequest", z.object({
   keep: Score.nullable().describe("Locked parts (and harmony) to plan around; null = fresh plan"),
   reference: Reference.nullable(),
   provider: ProviderChoice.nullable(),
+}));
+
+export const ProviderList = def("ProviderList", z.object({
+  protocol: z.literal(BRIDGE_ID),
+  providers: z.array(ProviderInfo),
+}));
+
+export const SignInRequest = def("SignInRequest", z.object({
+  protocol: z.literal(BRIDGE_ID),
+  provider: z.string(),
+}));
+
+export const SignInAnswer = def("SignInAnswer", z.object({
+  protocol: z.literal(BRIDGE_ID),
+  loginId: z.string(),
+  promptId: z.string(),
+  value: z.string(),
 }));
 
 export const EditKind = def("EditKind", z.enum(["edit", "vary", "addPart"]));
@@ -504,9 +582,25 @@ export const ScoreDone = msg("ScoreDone", "done", {
   score: Score.nullable().describe("null when the request was answered with text only"),
 });
 export const ServiceError = msg("ServiceError", "error", { error: ErrorInfo });
+export const UsageReport = msg("UsageReport", "usage", {
+  provider: z.string(),
+  windows: z.array(UsageWindow).describe("What the provider reported on this request; sent before done, only when it reported some"),
+});
+// The sign-in stream (POST /v1/auth/login): signInStarted first, then any of the next four, then
+// signedIn and done (score null), or error.
+export const SignInStarted = msg("SignInStarted", "signInStarted", { loginId: z.string() });
+export const SignInUrl = msg("SignInUrl", "signInUrl", { url: z.string(), instructions: z.string().nullable() });
+export const SignInCode = msg("SignInCode", "signInCode", { code: z.string(), url: z.string() });
+export const SignInAsk = msg("SignInAsk", "signInPrompt", { prompt: SignInPrompt });
+export const SignInInfo = msg("SignInInfo", "signInInfo", { message: z.string() });
+export const SignedIn = msg("SignedIn", "signedIn", {
+  provider: z.string(),
+  key: z.string().describe("The sealed sign-in: the plugin keeps it in the keychain like an API key and sends it the same way"),
+});
 
 export const ServiceEvent = def("ServiceEvent", z.discriminatedUnion("type", [
-  ScoreHeader, PartStarted, PartDone, AssistantMessage, ScoreDone, ServiceError,
+  ScoreHeader, PartStarted, PartDone, AssistantMessage, ScoreDone, ServiceError, UsageReport,
+  SignInStarted, SignInUrl, SignInCode, SignInAsk, SignInInfo, SignedIn,
 ]));
 
 export const ServiceFeatures = def("ServiceFeatures", z.object({
@@ -518,11 +612,13 @@ export const Health = def("Health", z.object({
   version: z.string(),
   ok: z.boolean(),
   features: ServiceFeatures,
+  managed: ProviderChoice.nullable().describe("The managed default's provider and model, for the UI to name"),
 }));
 
 // Top-level message types; fixtures in schema/fixtures/bridge name one of these.
 export const bridgeRoots = {
   Command, Reply, PluginEvent, SavedSession, PlanRequest, EditRequest, ServiceEvent, Health, LibraryCatalog,
+  ProviderList, SignInRequest, SignInAnswer,
 } as const;
 export type BridgeRoot = keyof typeof bridgeRoots;
 
@@ -542,6 +638,10 @@ export type EditKind = z.infer<typeof EditKind>;
 export type HistoryStep = z.infer<typeof HistoryStep>;
 export type EditRequest = z.infer<typeof EditRequest>;
 export type ServiceEvent = z.infer<typeof ServiceEvent>;
+export type ProviderInfo = z.infer<typeof ProviderInfo>;
+export type SignInPrompt = z.infer<typeof SignInPrompt>;
+export type SignInState = z.infer<typeof SignInState>;
+export type UsageWindow = z.infer<typeof UsageWindow>;
 export type Health = z.infer<typeof Health>;
 export type CatalogEntry = z.infer<typeof CatalogEntry>;
 export type CatalogQuery = z.infer<typeof CatalogQuery>;

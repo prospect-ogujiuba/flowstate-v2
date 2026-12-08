@@ -60,8 +60,15 @@ export function Header({ view, onView, midiOut, service, onSettings, onAccount, 
 /** Where the host is in the current idea, as a thin bar where v1 had its level meter. */
 export function Footer({ transport, clipBeats }: { transport: Transport | null; clipBeats: number | null }) {
   const playing = Boolean(transport?.playing);
-  const position = playing && clipBeats ? (transport!.positionPpq % clipBeats) / clipBeats : 0;
-  const where = transport && playing ? `Bar ${transport.bar} · beat ${Math.floor(transport.beat)} · ${Math.round(transport.tempo)} bpm` : "Host stopped";
+  const inClip = playing && clipBeats ? transport!.positionPpq % clipBeats : 0;
+  const position = playing && clipBeats ? inClip / clipBeats : 0;
+  // The bar in the idea as it loops, not the host's song bar.
+  const barPpq = transport ? (transport.meterNumerator * 4) / transport.meterDenominator : 4;
+  const bars = clipBeats ? Math.max(1, Math.round(clipBeats / barPpq)) : null;
+  const bar = bars ? Math.min(bars, Math.floor(inClip / barPpq) + 1) : transport?.bar ?? 1;
+  const where = transport && playing
+    ? `Bar ${bar}${bars ? ` of ${bars}` : ""} · beat ${Math.floor(transport.beat)} · ${Math.round(transport.tempo)} bpm`
+    : "Host stopped";
   return (
     <footer class="st-footer">
       <span class="st-footer__warning">AI can make mistakes. Always double check its output.</span>

@@ -278,6 +278,21 @@
     {
       "type": "dragEntry",
       "entryId": "node:n2"
+    },
+    {
+      "type": "listProviders"
+    },
+    {
+      "type": "signIn",
+      "provider": "openai"
+    },
+    {
+      "type": "signInReply",
+      "promptId": "p1",
+      "value": "http://127.0.0.1:1455/auth/callback?code=x&state=y"
+    },
+    {
+      "type": "cancelSignIn"
     }
   ],
   "invalid": [
@@ -511,6 +526,13 @@
         "entryId": null
       },
       "path": "entryId"
+    },
+    {
+      "why": "sign-in without a provider",
+      "value": {
+        "type": "signIn"
+      },
+      "path": "provider"
     }
   ]
 }

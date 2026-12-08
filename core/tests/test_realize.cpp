@@ -18,7 +18,7 @@ using namespace flowstate;
 using nlohmann::json;
 
 #ifndef GOLDEN_EXAMPLE_CHECKSUM
-#define GOLDEN_EXAMPLE_CHECKSUM 6977882849122429349ULL
+#define GOLDEN_EXAMPLE_CHECKSUM 2380433312161805476ULL
 #endif
 
 namespace {
@@ -138,7 +138,7 @@ TEST_CASE("golden: spec example realizes to a stable result") {
     CHECK(counts["keys"] == 48);  // 12 hits x 4-voice rootless voicings
     CHECK(counts["bass"] == 16);
     CHECK(counts["lead"] == 16);
-    CHECK(counts["drums"] == 65);
+    CHECK(counts["drums"] == 61);
     MESSAGE("example checksum: " << notesChecksum(r));
     CHECK(notesChecksum(r) == GOLDEN_EXAMPLE_CHECKSUM);
 
@@ -185,6 +185,36 @@ TEST_CASE("6/8 fixture: bar math, pulses and a tom fill in the last bar") {
     for (const auto& n : bass.notes)
         if (n.tick == 2880) gOnBar2 = mod12(n.pitch) == 7;
     CHECK(gOnBar2);
+}
+
+TEST_CASE("a snare roll varies with the seed and stays in the fill, the same seed playing the same") {
+    json s = baseScore();
+    s["context"]["bars"] = 1;
+    json b = block(1, 1);
+    b["drums"] = json::array({json{{"voice", "kick"}, {"pattern", "x...x...x...x..."}},
+                              json{{"voice", "snare"}, {"pattern", "....x.......x..."}},
+                              json{{"voice", "closed_hat"}, {"pattern", "x.x.x.x.x.x.x.x."}}});
+    b["fill"] = "snare_roll";
+    s["parts"] = json::array({json{{"id", "drums"}, {"role", "drums"}, {"name", "Kit"}, {"low", "C1"}, {"high", "C6"},
+                                   {"grid", 4}, {"velocity", 96}, {"blocks", json::array({b})}}});
+    auto fillOf = [&](std::uint64_t seed) {
+        RealizeOptions o;
+        o.seed = seed;
+        o.humanize = false;
+        const Realization r = realizeJson(s.dump(), o);
+        std::vector<std::pair<Tick, int>> out;
+        for (const auto& n : find(r, "drums").notes)
+            if (n.tick >= 2 * kPpq && n.pitch != 36 && n.pitch != 42) out.push_back({n.tick, n.pitch});
+        return out;
+    };
+    std::set<std::vector<std::pair<Tick, int>>> shapes;
+    for (std::uint64_t seed = 1; seed <= 40; ++seed) {
+        const auto f = fillOf(seed);
+        CHECK_FALSE(f.empty());
+        CHECK(f == fillOf(seed));
+        shapes.insert(f);
+    }
+    CHECK(shapes.size() >= 4);
 }
 
 TEST_CASE("invalid input fails clearly") {

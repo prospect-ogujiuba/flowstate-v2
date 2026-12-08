@@ -108,6 +108,21 @@ struct FakePlatform final : Platform {
     KeyStore* store = nullptr;  // no keychain unless a test gives one
     KeyStore* keyStore() override { return store; }
 
+    int providerLists = 0;
+    void listProviders() override { ++providerLists; }
+    std::vector<std::pair<std::string, fb::SignInRequest>> signIns;
+    std::optional<fb::ErrorInfo> startSignIn(const std::string& streamId, const fb::SignInRequest& request) override {
+        if (!withService) return Platform::startSignIn(streamId, request);
+        signIns.emplace_back(streamId, request);
+        return std::nullopt;
+    }
+    std::vector<fb::SignInAnswer> answers;
+    void answerSignIn(const fb::SignInAnswer& answer) override { answers.push_back(answer); }
+    std::vector<std::string> opened;
+    void openUrl(const std::string& url) override { opened.push_back(url); }
+    std::vector<std::optional<fb::ProviderChoice>> savedProviders;
+    void saveProvider(const std::optional<fb::ProviderChoice>& p) override { savedProviders.push_back(p); }
+
     // The repo's built library (library/catalog), as the plugin bundles it.
     bool withLibrary = true;
     std::string lastCredit;
@@ -1372,7 +1387,8 @@ TEST_CASE("generate: the instant sketch keeps locked parts and their harmony, an
     CHECK(sketch->score["harmony"] == score["harmony"]);
     std::vector<std::string> ids;
     for (const auto& p : sketch->score["parts"]) ids.push_back(p["id"]);
-    CHECK(ids == std::vector<std::string>{"bass", "sketch-chords", "sketch-melody", "sketch-drums"});
+    // Sketch parts take the idea's ids by lane, so mute and solo carry over.
+    CHECK(ids == std::vector<std::string>{"bass", "keys", "lead", "drums"});
     CHECK(sketch->score["parts"][0] == score["parts"][1]);  // the locked bass, verbatim
     // The prompt is a style hint: "trap" picks the trap groove.
     CHECK(sketch->score["parts"][3]["blocks"][0]["groove"] == "trap");
@@ -1820,4 +1836,150 @@ TEST_CASE("touch: note edits make a touch node with the parent's seed; an edit k
     REQUIRE(reply(c, {{"type", "undo"}})["ok"] == true);
     CHECK(s.current()->id == a);
     c.cancelAll();
+}
+
+TEST_CASE("sign-in: the provider's flow is relayed, and its handle goes to the keychain like a key") {
+    Session s("inst", "test");
+    FakePlatform platform;
+    platform.withService = true;
+    FakeKeyStore store;
+    platform.store = &store;
+    Controller c(s, platform);
+    std::vector<fb::SignInState> states;
+    std::vector<fb::PluginEvent> others;
+    c.onEvent = [&](const fb::PluginEvent& e) {
+        if (const auto* si = std::get_if<fb::SignInChanged>(&e)) states.push_back(si->signIn);
+        else others.push_back(e);
+    };
+    const auto signIn = [&](const std::string& provider) { return reply(c, {{"type", "signIn"}, {"provider", provider}}); };
+
+    // The provider list comes from the service.
+    CHECK(reply(c, {{"type", "listProviders"}})["ok"] == true);
+    CHECK(platform.providerLists == 1);
+    c.providersListed(std::vector<fb::ProviderInfo>{{"openai", "OpenAI", "OpenAI API key", "Sign in with ChatGPT", true, {}}}, std::nullopt);
+    REQUIRE(others.size() == 1);
+    REQUIRE(std::holds_alternative<fb::ProvidersListed>(others[0]));
+    CHECK(std::get<fb::ProvidersListed>(others[0]).providers->at(0).signIn == std::optional<std::string>("Sign in with ChatGPT"));
+
+    // Like a key, it needs the byok flag.
+    CHECK(signIn("openai")["error"]["code"] == "unavailable");
+    c.serviceFeatures({true});
+    REQUIRE(signIn("openai")["ok"] == true);
+    REQUIRE(platform.signIns.size() == 1);
+    const auto streamId = platform.signIns[0].first;
+    CHECK(platform.signIns[0].second.provider == "openai");
+    CHECK((states.back().stage == fb::SignInStage::Starting));
+    CHECK(signIn("openai")["error"]["code"] == "busy");
+
+    // The page opens in the browser; a question waits for its answer.
+    c.serviceEvent(streamId, fb::SignInStarted{"login-1"});
+    c.serviceEvent(streamId, fb::SignInUrl{"https://auth.example/authorize", std::nullopt});
+    CHECK(platform.opened == std::vector<std::string>{"https://auth.example/authorize"});
+    CHECK((states.back().stage == fb::SignInStage::Waiting));
+    CHECK(states.back().url == std::optional<std::string>("https://auth.example/authorize"));
+    c.serviceEvent(streamId, fb::SignInAsk{fb::SignInPrompt{"p1", fb::SignInPromptKind::Code, "Paste the address", std::nullopt, std::nullopt}});
+    REQUIRE(states.back().prompt.has_value());
+    CHECK(reply(c, {{"type", "signInReply"}, {"promptId", "other"}, {"value", "x"}})["error"]["code"] == "bad_request");
+    CHECK(reply(c, {{"type", "signInReply"}, {"promptId", "p1"}, {"value", "http://127.0.0.1:1455/cb?code=1"}})["ok"] == true);
+    REQUIRE(platform.answers.size() == 1);
+    CHECK(platform.answers[0].loginId == "login-1");
+    CHECK_FALSE(states.back().prompt.has_value());
+
+    // Signed in: the handle is in the keychain, and requests for that provider send it.
+    c.serviceEvent(streamId, fb::SignedIn{"openai", "fsc1.handle"});
+    CHECK((states.back().stage == fb::SignInStage::Done));
+    CHECK(store.keys["openai"] == "fsc1.handle");
+    c.serviceEvent(streamId, fb::ScoreDone{std::nullopt});
+    c.serviceEnded(streamId, std::nullopt);
+    CHECK((states.back().stage == fb::SignInStage::Done));
+    reply(c, {{"type", "setProvider"}, {"provider", {{"provider", "openai"}, {"model", "gpt-5.5"}}}});
+    CHECK(c.view().settings.hasKey);
+    // The choice is saved for every instance and project on this machine.
+    REQUIRE_FALSE(platform.savedProviders.empty());
+    CHECK(platform.savedProviders.back()->model == "gpt-5.5");
+    const auto r = reply(c, {{"type", "generate"}, {"prompt", "x"}, {"roles", nullptr}, {"count", 1}, {"capture", nullptr}});
+    REQUIRE(r["ok"] == true);
+    CHECK(platform.keysSent.back() == std::optional<std::string>("fsc1.handle"));
+    // The subscription's usage, as the provider reported it, shows for that provider.
+    CHECK_FALSE(c.view().settings.limits.has_value());
+    c.serviceEvent(platform.plans.back().first,
+                   fb::UsageReport{"openai", {fb::UsageWindow{"5-hour limit", 23.5, std::nullopt}}});
+    REQUIRE(c.view().settings.limits.has_value());
+    CHECK(c.view().settings.limits->at(0).usedPercent == doctest::Approx(23.5));
+    reply(c, {{"type", "setProvider"}, {"provider", nullptr}});
+    CHECK_FALSE(c.view().settings.limits.has_value());
+    reply(c, {{"type", "setProvider"}, {"provider", {{"provider", "openai"}, {"model", "gpt-5.5"}}}});
+    reply(c, {{"type", "cancel"}, {"requestId", r["requestId"]}});
+
+    // A failed sign-in says why; a cancelled one stops the stream. Neither touches the keychain.
+    REQUIRE(signIn("github-copilot")["ok"] == true);
+    const auto second = platform.signIns.back().first;
+    c.serviceEvent(second, fb::ServiceError{fb::ErrorInfo{fb::ErrorCode::Unauthorized, "Sign-in failed: denied"}});
+    CHECK((states.back().stage == fb::SignInStage::Failed));
+    CHECK(states.back().error->message == "Sign-in failed: denied");
+    c.serviceEnded(second, std::nullopt);
+    REQUIRE(signIn("xai")["ok"] == true);
+    const auto third = platform.signIns.back().first;
+    CHECK(reply(c, {{"type", "cancelSignIn"}})["ok"] == true);
+    CHECK((states.back().stage == fb::SignInStage::Cancelled));
+    CHECK(platform.cancelled.back() == third);
+    c.serviceEvent(third, fb::SignedIn{"xai", "fsc1.late"});  // after cancel: ignored
+    CHECK(store.keys.count("xai") == 0);
+    CHECK(store.keys.count("github-copilot") == 0);
+
+    // A stream that closes early fails the sign-in.
+    REQUIRE(signIn("anthropic")["ok"] == true);
+    c.serviceEnded(platform.signIns.back().first, std::nullopt);
+    CHECK((states.back().stage == fb::SignInStage::Failed));
+    CHECK(fb::toString(states.back().error->code) == std::string("network"));
+}
+
+TEST_CASE("the sketch keeps the idea's part ids by lane, so mute and solo still apply while it plays") {
+    Session s("inst", "test");
+    FakePlatform platform;
+    platform.withService = true;
+    Controller c(s, platform);
+    s.addNode(loadScore("example.json"), fb::NodeKind::Initial, std::nullopt, std::nullopt, 1, 10);
+    REQUIRE(reply(c, {{"type", "setPartState"}, {"state", {{"partId", "bass"}, {"muted", true}, {"solo", false}, {"locked", false}, {"density", 0.5}}}})["ok"] == true);
+
+    const auto r = reply(c, {{"type", "generate"}, {"prompt", "x"}, {"roles", nullptr}, {"count", 1}, {"capture", nullptr}});
+    REQUIRE(r["ok"] == true);
+    std::vector<std::string> ids;
+    for (const auto& p : s.current()->score["parts"]) ids.push_back(p.value("id", ""));
+    CHECK(ids == std::vector<std::string>{"keys", "bass", "lead", "drums"});
+    // The muted bass stays silent in the sketch.
+    const auto source = c.audition();
+    REQUIRE(source.clip.has_value());
+    bool bassMuted = false;
+    for (const auto& st : source.filter.parts)
+        if (st.partId == "bass") bassMuted = st.muted;
+    CHECK(bassMuted);
+    reply(c, {{"type", "cancel"}, {"requestId", r["requestId"]}});
+}
+
+TEST_CASE("the service's health checks set Settings.service for the connection meter") {
+    Session s("inst", "test");
+    FakePlatform platform;
+    Controller c(s, platform);
+    int changes = 0;
+    c.onChanged = [&] { ++changes; };
+    CHECK(fb::toString(c.view().settings.service) == std::string("unknown"));
+    fb::Health health;
+    health.version = "test";
+    health.ok = true;
+    health.features.byok = true;
+    health.managed = fb::ProviderChoice{"deepseek", "deepseek-flash"};
+    c.serviceHealth(health);
+    CHECK(fb::toString(c.view().settings.service) == std::string("connected"));
+    REQUIRE(c.view().settings.managed.has_value());
+    CHECK(c.view().settings.managed->model == "deepseek-flash");
+    CHECK(c.view().settings.byokEnabled);
+    CHECK(changes == 1);
+    c.serviceHealth(health);  // unchanged: no session push
+    CHECK(changes == 1);
+    c.serviceHealth(std::nullopt);
+    CHECK(fb::toString(c.view().settings.service) == std::string("unreachable"));
+    CHECK(c.view().settings.managed->model == "deepseek-flash");  // the last one known
+    CHECK_FALSE(c.view().settings.byokEnabled);
+    CHECK(changes == 2);
 }

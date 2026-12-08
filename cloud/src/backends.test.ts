@@ -145,9 +145,10 @@ describe("dependencies", () => {
     const pi = Object.keys(lock.packages)
       .map((p) => p.slice(p.lastIndexOf("node_modules/") + "node_modules/".length))
       .filter((name) => name.startsWith("@earendil-works/"));
-    // pi-ai, its telemetry contracts and the agent loop only (P1-18). The coding agent, TUI, server, protocol,
-    // client, chord and the sqlite session backends stay out.
-    assert.deepEqual([...new Set(pi)].sort(), ["@earendil-works/pi-agent-core", "@earendil-works/pi-ai", "@earendil-works/pi-telemetry"]);
+    // pi-ai, its telemetry contracts, its JSON Schema validator (pi-schema, from 1.8) and the agent loop only
+    // (P1-18). The coding agent, TUI, server, protocol, client, chord and the sqlite session backends stay out.
+    assert.deepEqual([...new Set(pi)].sort(),
+      ["@earendil-works/pi-agent-core", "@earendil-works/pi-ai", "@earendil-works/pi-schema", "@earendil-works/pi-telemetry"]);
     for (const name of pi) assert.doesNotMatch(name, /coding-agent|tui|server|protocol|client|chord|sqlite/);
   });
 });

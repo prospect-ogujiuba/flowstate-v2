@@ -123,6 +123,11 @@ private:
     void cancelStream(const std::string& streamId) override;
     void checkService() override;
     KeyStore* keyStore() override { return keys.get(); }
+    void listProviders() override;
+    std::optional<fb::ErrorInfo> startSignIn(const std::string& streamId, const fb::SignInRequest& request) override;
+    void answerSignIn(const fb::SignInAnswer& answer) override;
+    void openUrl(const std::string& url) override;
+    void saveProvider(const std::optional<fb::ProviderChoice>& provider) override;
 
     void timerCallback() override;
     void handleAsyncUpdate() override;
@@ -141,6 +146,7 @@ private:
     fb::EffectiveContext lastContext{};
     std::function<void(const std::string&)> eventListener;
     std::unique_ptr<ServiceClient> service;
+    int healthTicks = 0;  // timer ticks since the last health check (30 Hz)
     std::unique_ptr<KeyStore> keys;  // the OS keychain for BYOK keys (P1-12); null on Linux
     std::optional<RenderedClip> lastAudition;  // what was last handed to the audio thread
 

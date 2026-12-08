@@ -1,0 +1,49 @@
+{
+  "valid": [
+    {
+      "protocol": "flowstate.bridge.v0",
+      "providers": [
+        {
+          "id": "openai",
+          "name": "OpenAI",
+          "keyLabel": "OpenAI API key",
+          "signIn": "Sign in with ChatGPT",
+          "subscription": true,
+          "models": [
+            {
+              "id": "gpt-5.5",
+              "name": "GPT-5.5"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "protocol": "flowstate.bridge.v0",
+      "providers": []
+    }
+  ],
+  "invalid": [
+    {
+      "why": "model without a name",
+      "value": {
+        "protocol": "flowstate.bridge.v0",
+        "providers": [
+          {
+            "id": "openai",
+            "name": "OpenAI",
+            "keyLabel": "OpenAI API key",
+            "signIn": "Sign in with ChatGPT",
+            "subscription": true,
+            "models": [
+              {
+                "id": "gpt-5.5"
+              }
+            ]
+          }
+        ]
+      },
+      "path": "providers[0].models[0].name"
+    }
+  ]
+}

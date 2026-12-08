@@ -200,6 +200,55 @@ private:
     ServiceClient::HealthFn done_;
 };
 
+// One plain HTTP request (GET, or POST with a JSON body). Registered in `open` like a stream, so the
+// client's destructor aborts it.
+class RequestJob final : public juce::ThreadPoolJob {
+public:
+    RequestJob(std::shared_ptr<ServiceClient::Shared> shared, std::string id, juce::URL url, bool post, juce::String headers,
+               ServiceClient::ResponseFn done)
+        : juce::ThreadPoolJob("Flowstate request"),
+          shared_(std::move(shared)),
+          id_(std::move(id)),
+          url_(std::move(url)),
+          post_(post),
+          headers_(std::move(headers)),
+          done_(std::move(done)) {}
+
+    JobStatus runJob() override {
+        int status = 0;
+        std::string body;
+        juce::WebInputStream stream(url_, post_);
+        stream.withExtraHeaders(headers_);
+        stream.withConnectionTimeout(kIdleTimeoutMs);
+        {
+            const std::lock_guard lock(shared_->mutex);
+            if (shared_->cancelled.count(id_) > 0) return jobHasFinished;
+            shared_->open[id_] = &stream;
+        }
+        if (stream.connect(nullptr) && !stream.isError() && !shouldExit() && !shared_->isCancelled(id_)) {
+            status = stream.getStatusCode();
+            body = stream.readEntireStreamAsString().toStdString();
+        }
+        {
+            const std::lock_guard lock(shared_->mutex);
+            shared_->open.erase(id_);
+            shared_->cancelled.erase(id_);
+        }
+        ServiceClient::Shared::post(shared_, [done = std::move(done_), status, body = std::move(body)](ServiceClient::Shared&) {
+            done(status, body);
+        });
+        return jobHasFinished;
+    }
+
+private:
+    std::shared_ptr<ServiceClient::Shared> shared_;
+    std::string id_;
+    juce::URL url_;
+    bool post_;
+    juce::String headers_;
+    ServiceClient::ResponseFn done_;
+};
+
 }  // namespace
 
 ServiceClient::ServiceClient(std::string instanceId, EventFn onEvent, EndFn onEnd)
@@ -277,6 +326,30 @@ std::optional<fb::ErrorInfo> ServiceClient::start(const std::string& streamId, c
     }
     pool_->shared->pool.addJob(new PlanJob(shared_, streamId, url, headers), true);
     return std::nullopt;
+}
+
+std::optional<fb::ErrorInfo> ServiceClient::startSignIn(const std::string& streamId, const fb::SignInRequest& request) {
+    nlohmann::json body;
+    fb::to_json(body, request);
+    return start(streamId, "/v1/auth/login", body.dump(), std::nullopt);
+}
+
+void ServiceClient::listProviders(ResponseFn done) { request("/v1/providers", std::nullopt, std::move(done)); }
+
+void ServiceClient::answerSignIn(const fb::SignInAnswer& answer, ResponseFn done) {
+    nlohmann::json body;
+    fb::to_json(body, answer);
+    request("/v1/auth/answer", body.dump(), std::move(done));
+}
+
+void ServiceClient::request(const char* path, std::optional<std::string> body, ResponseFn done) {
+    const auto service = settings();
+    auto url = juce::URL(juce::String(service.url) + path);
+    if (body) url = url.withPOSTData(juce::MemoryBlock(body->data(), body->size()));
+    auto headers = juce::String("Content-Type: application/json\r\nAccept: application/json");
+    if (!service.token.empty() && tokenAllowedFor(service.url)) headers << "\r\nAuthorization: Bearer " << juce::String(service.token);
+    const auto id = "request." + std::to_string(++requests_);
+    pool_->shared->pool.addJob(new RequestJob(shared_, id, url, body.has_value(), headers, std::move(done)), true);
 }
 
 void ServiceClient::cancel(const std::string& streamId) {

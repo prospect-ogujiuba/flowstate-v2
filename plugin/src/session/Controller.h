@@ -77,6 +77,23 @@ public:
     virtual void checkService() {}
     // The OS keychain for BYOK keys (P1-12). Null when this build has none (Linux dev builds).
     virtual KeyStore* keyStore() { return nullptr; }
+
+    // Providers and sign-in (docs/bridge-spec.md, "Providers and sign-in").
+    // GET /v1/providers; the answer comes back through Controller::providersListed.
+    virtual void listProviders() {}
+    // POST /v1/auth/login: streams the sign-in's events like startPlan, through serviceEvent and serviceEnded.
+    virtual std::optional<fb::ErrorInfo> startSignIn(const std::string& streamId, const fb::SignInRequest& request) {
+        (void)streamId;
+        (void)request;
+        return fb::ErrorInfo{fb::ErrorCode::Unavailable, "This build has no agent service."};
+    }
+    // POST /v1/auth/answer; a failure comes back through Controller::signInAnswerFailed.
+    virtual void answerSignIn(const fb::SignInAnswer& answer) { (void)answer; }
+    // Opens a sign-in page in the user's browser.
+    virtual void openUrl(const std::string& url) { (void)url; }
+    // The user's provider choice is one per machine, like the keychain: every instance and project
+    // starts with the last one chosen (`setProvider`). Not a secret.
+    virtual void saveProvider(const std::optional<fb::ProviderChoice>& provider) { (void)provider; }
 };
 
 class Controller {
@@ -97,7 +114,14 @@ public:
     // The service's release flags, from its health (Platform::checkService). Until it answers, BYOK
     // is off: the key field stays hidden and no key is sent.
     void serviceFeatures(const fb::ServiceFeatures& features);
-    // Cancels every running request (the processor is going away).
+    // A health check's answer (Platform::checkService): its flags, and whether the service answered at
+    // all (Settings.service). Null = it couldn't be reached or read.
+    void serviceHealth(const std::optional<fb::Health>& health);
+    // From Platform::listProviders: the service's providers, or why they couldn't be read.
+    void providersListed(std::optional<std::vector<fb::ProviderInfo>> providers, std::optional<fb::ErrorInfo> error);
+    // From Platform::answerSignIn, when the service didn't take the answer.
+    void signInAnswerFailed(const fb::ErrorInfo& error);
+    // Cancels every running request and any sign-in (the processor is going away).
     void cancelAll();
     bool generating() const { return !requests_.empty(); }
 
@@ -168,6 +192,13 @@ private:
                                         std::optional<nlohmann::json>& riff);
     // Stores or removes a BYOK key in the keychain (P1-12). The key is never kept or echoed.
     fb::Reply setApiKey(const fb::SetApiKey& command);
+    // Sign-in: one at a time. Its handle goes into the keychain like a key, under the provider id.
+    fb::Reply signIn(const fb::SignIn& command);
+    fb::Reply signInReply(const fb::SignInReply& command);
+    fb::Reply cancelSignIn();
+    void signInEvent(const fb::ServiceEvent& event);
+    void signInEnded(std::optional<fb::ErrorInfo> error);
+    void publishSignIn();
     // The stored key for the session's provider, when BYOK is on; read once per request.
     std::optional<std::string> providerKey() const;
     bool hasKey(const std::string& provider) const;
@@ -209,6 +240,16 @@ private:
     std::optional<Library> library_;
     std::string libraryError_;
     bool byok_ = false;  // the service's `byok` flag (serviceFeatures)
+    fb::ServiceReach reach_ = fb::ServiceReach::Unknown;
+    std::optional<fb::ProviderChoice> managed_;  // the managed default's model, from health
+    std::map<std::string, std::vector<fb::UsageWindow>> limits_;  // a subscription's last reported usage, by provider
+    struct SignInRun {
+        std::string streamId;
+        std::string loginId;  // from signInStarted; answers need it
+        fb::SignInState state;
+    };
+    std::optional<SignInRun> signIn_;
+    std::uint64_t nextSignIn_ = 1;
     mutable std::map<std::string, bool> hasKey_;  // keychain presence by provider, so view() doesn't ask each time
 };
 

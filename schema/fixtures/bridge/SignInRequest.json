@@ -1,0 +1,17 @@
+{
+  "valid": [
+    {
+      "protocol": "flowstate.bridge.v0",
+      "provider": "openai"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "missing provider",
+      "value": {
+        "protocol": "flowstate.bridge.v0"
+      },
+      "path": "provider"
+    }
+  ]
+}

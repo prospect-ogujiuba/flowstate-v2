@@ -1267,6 +1267,7 @@
                 ]
               },
               "fill": {
+                "description": "Drums: a fill in the block's last bar; mark section changes, not every phrase",
                 "anyOf": [
                   {
                     "type": "string",
@@ -1537,6 +1538,140 @@
       "required": [
         "provider",
         "model"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderModel": {
+      "$id": "#/$defs/ProviderModel",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderInfo": {
+      "$id": "#/$defs/ProviderInfo",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "pi-ai provider id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "keyLabel": {
+          "description": "What its API key is called (\"OpenAI API key\"); null = no key field",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signIn": {
+          "description": "The sign-in button's label (\"Sign in with ChatGPT\"); null = no sign-in",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subscription": {
+          "type": "boolean",
+          "description": "Sign-in uses the user's own subscription with that provider"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderModel"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "keyLabel",
+        "signIn",
+        "subscription",
+        "models"
+      ],
+      "additionalProperties": false
+    },
+    "SignInPromptKind": {
+      "$id": "#/$defs/SignInPromptKind",
+      "type": "string",
+      "enum": [
+        "text",
+        "secret",
+        "select",
+        "code"
+      ]
+    },
+    "SignInChoice": {
+      "$id": "#/$defs/SignInChoice",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "additionalProperties": false
+    },
+    "SignInPrompt": {
+      "$id": "#/$defs/SignInPrompt",
+      "type": "object",
+      "properties": {
+        "promptId": {
+          "type": "string"
+        },
+        "kind": {
+          "description": "code: paste the code or the address the browser ends on, when the sign-in can't finish by itself",
+          "$ref": "#/$defs/SignInPromptKind"
+        },
+        "message": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SignInChoice"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "select only"
+        }
+      },
+      "required": [
+        "promptId",
+        "kind",
+        "message",
+        "placeholder",
+        "options"
       ],
       "additionalProperties": false
     },
@@ -2329,6 +2464,51 @@
       "additionalProperties": false,
       "description": "From the service, never estimated locally"
     },
+    "ServiceReach": {
+      "$id": "#/$defs/ServiceReach",
+      "type": "string",
+      "enum": [
+        "unknown",
+        "connected",
+        "unreachable"
+      ]
+    },
+    "UsageWindow": {
+      "$id": "#/$defs/UsageWindow",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "\"5-hour limit\", \"Weekly limit\""
+        },
+        "usedPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "resetsAtMs": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "cpp": "int64",
+              "description": "Unix time in milliseconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "usedPercent",
+        "resetsAtMs"
+      ],
+      "additionalProperties": false,
+      "description": "One window of a subscription's usage limit, as the provider reported it on the last request"
+    },
     "Settings": {
       "$id": "#/$defs/Settings",
       "type": "object",
@@ -2348,6 +2528,21 @@
           "type": "boolean",
           "description": "Release flag; read-only for the UI"
         },
+        "service": {
+          "description": "The agent service's last health check: unknown until the first one answers",
+          "$ref": "#/$defs/ServiceReach"
+        },
+        "managed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The model the managed default (`provider: null`) uses, from the service's health; null = not known yet"
+        },
         "hasKey": {
           "type": "boolean",
           "description": "A BYOK key is stored for `provider`; the key itself never crosses the bridge back"
@@ -2365,6 +2560,20 @@
             }
           ]
         },
+        "limits": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/UsageWindow"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session provider's subscription limits from its last request on this machine; null = not reported"
+        },
         "buildId": {
           "type": "string"
         }
@@ -2372,9 +2581,12 @@
       "required": [
         "provider",
         "byokEnabled",
+        "service",
+        "managed",
         "hasKey",
         "previewSynth",
         "usage",
+        "limits",
         "buildId"
       ],
       "additionalProperties": false
@@ -2410,6 +2622,87 @@
       "required": [
         "feature",
         "reason"
+      ],
+      "additionalProperties": false
+    },
+    "SignInStage": {
+      "$id": "#/$defs/SignInStage",
+      "type": "string",
+      "enum": [
+        "starting",
+        "waiting",
+        "done",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "SignInState": {
+      "$id": "#/$defs/SignInState",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "stage": {
+          "$ref": "#/$defs/SignInStage"
+        },
+        "url": {
+          "description": "The page to sign in on; the plugin also opens it in the browser",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instructions": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "description": "A device code to enter on `url`",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignInPrompt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A question the sign-in is waiting on (signInReply answers it)"
+        },
+        "info": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "stage",
+        "url",
+        "instructions",
+        "code",
+        "prompt",
+        "info",
+        "error"
       ],
       "additionalProperties": false
     },
@@ -3668,6 +3961,76 @@
       ],
       "additionalProperties": false
     },
+    "ListProviders": {
+      "$id": "#/$defs/ListProviders",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "listProviders"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "SignIn": {
+      "$id": "#/$defs/SignIn",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "signIn"
+        },
+        "provider": {
+          "type": "string",
+          "description": "A provider whose ProviderInfo.signIn is set; one sign-in runs at a time"
+        }
+      },
+      "required": [
+        "type",
+        "provider"
+      ],
+      "additionalProperties": false
+    },
+    "SignInReply": {
+      "$id": "#/$defs/SignInReply",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "signInReply"
+        },
+        "promptId": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string",
+          "description": "Never logged or saved"
+        }
+      },
+      "required": [
+        "type",
+        "promptId",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "CancelSignIn": {
+      "$id": "#/$defs/CancelSignIn",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "cancelSignIn"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
     "StartDrag": {
       "$id": "#/$defs/StartDrag",
       "type": "object",
@@ -3940,6 +4303,18 @@
         },
         {
           "$ref": "#/$defs/DragEntry"
+        },
+        {
+          "$ref": "#/$defs/ListProviders"
+        },
+        {
+          "$ref": "#/$defs/SignIn"
+        },
+        {
+          "$ref": "#/$defs/SignInReply"
+        },
+        {
+          "$ref": "#/$defs/CancelSignIn"
         }
       ]
     },
@@ -4158,6 +4533,64 @@
       ],
       "additionalProperties": false
     },
+    "ProvidersListed": {
+      "$id": "#/$defs/ProvidersListed",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "providers"
+        },
+        "providers": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ProviderInfo"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null = the service couldn't be asked; `error` says why"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "providers",
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "SignInChanged": {
+      "$id": "#/$defs/SignInChanged",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "signIn"
+        },
+        "signIn": {
+          "$ref": "#/$defs/SignInState"
+        }
+      },
+      "required": [
+        "type",
+        "signIn"
+      ],
+      "additionalProperties": false
+    },
     "PluginEvent": {
       "$id": "#/$defs/PluginEvent",
       "oneOf": [
@@ -4181,6 +4614,12 @@
         },
         {
           "$ref": "#/$defs/Notice"
+        },
+        {
+          "$ref": "#/$defs/ProvidersListed"
+        },
+        {
+          "$ref": "#/$defs/SignInChanged"
         }
       ]
     },
@@ -4268,6 +4707,71 @@
         "keep",
         "reference",
         "provider"
+      ],
+      "additionalProperties": false
+    },
+    "ProviderList": {
+      "$id": "#/$defs/ProviderList",
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "flowstate.bridge.v0"
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderInfo"
+          }
+        }
+      },
+      "required": [
+        "protocol",
+        "providers"
+      ],
+      "additionalProperties": false
+    },
+    "SignInRequest": {
+      "$id": "#/$defs/SignInRequest",
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "flowstate.bridge.v0"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "provider"
+      ],
+      "additionalProperties": false
+    },
+    "SignInAnswer": {
+      "$id": "#/$defs/SignInAnswer",
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "flowstate.bridge.v0"
+        },
+        "loginId": {
+          "type": "string"
+        },
+        "promptId": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "loginId",
+        "promptId",
+        "value"
       ],
       "additionalProperties": false
     },
@@ -4511,6 +5015,156 @@
       ],
       "additionalProperties": false
     },
+    "UsageReport": {
+      "$id": "#/$defs/UsageReport",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "usage"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UsageWindow"
+          },
+          "description": "What the provider reported on this request; sent before done, only when it reported some"
+        }
+      },
+      "required": [
+        "type",
+        "provider",
+        "windows"
+      ],
+      "additionalProperties": false
+    },
+    "SignInStarted": {
+      "$id": "#/$defs/SignInStarted",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "signInStarted"
+        },
+        "loginId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "loginId"
+      ],
+      "additionalProperties": false
+    },
+    "SignInUrl": {
+      "$id": "#/$defs/SignInUrl",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "signInUrl"
+        },
+        "url": {
+          "type": "string"
+        },
+        "instructions": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "url",
+        "instructions"
+      ],
+      "additionalProperties": false
+    },
+    "SignInCode": {
+      "$id": "#/$defs/SignInCode",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "signInCode"
+        },
+        "code": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "code",
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "SignInAsk": {
+      "$id": "#/$defs/SignInAsk",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "signInPrompt"
+        },
+        "prompt": {
+          "$ref": "#/$defs/SignInPrompt"
+        }
+      },
+      "required": [
+        "type",
+        "prompt"
+      ],
+      "additionalProperties": false
+    },
+    "SignInInfo": {
+      "$id": "#/$defs/SignInInfo",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "signInInfo"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "SignedIn": {
+      "$id": "#/$defs/SignedIn",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "signedIn"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string",
+          "description": "The sealed sign-in: the plugin keeps it in the keychain like an API key and sends it the same way"
+        }
+      },
+      "required": [
+        "type",
+        "provider",
+        "key"
+      ],
+      "additionalProperties": false
+    },
     "ServiceEvent": {
       "$id": "#/$defs/ServiceEvent",
       "oneOf": [
@@ -4531,6 +5185,27 @@
         },
         {
           "$ref": "#/$defs/ServiceError"
+        },
+        {
+          "$ref": "#/$defs/UsageReport"
+        },
+        {
+          "$ref": "#/$defs/SignInStarted"
+        },
+        {
+          "$ref": "#/$defs/SignInUrl"
+        },
+        {
+          "$ref": "#/$defs/SignInCode"
+        },
+        {
+          "$ref": "#/$defs/SignInAsk"
+        },
+        {
+          "$ref": "#/$defs/SignInInfo"
+        },
+        {
+          "$ref": "#/$defs/SignedIn"
         }
       ]
     },
@@ -4565,13 +5240,25 @@
         },
         "features": {
           "$ref": "#/$defs/ServiceFeatures"
+        },
+        "managed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The managed default's provider and model, for the UI to name"
         }
       },
       "required": [
         "protocol",
         "version",
         "ok",
-        "features"
+        "features",
+        "managed"
       ],
       "additionalProperties": false
     }

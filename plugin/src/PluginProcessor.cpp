@@ -60,6 +60,19 @@ FlowstateProcessor::FlowstateProcessor()
         [this](const std::string& id, const fb::ServiceEvent& e) { controller.serviceEvent(id, e); },
         [this](const std::string& id, std::optional<fb::ErrorInfo> e) { controller.serviceEnded(id, std::move(e)); });
     keys = makeOsKeyStore();
+    // The provider the user last chose on this machine (saveProvider).
+    if (const auto prefs = ServiceClient::serviceFile().getSiblingFile("prefs.json"); prefs.existsAsFile()) {
+        try {
+            const auto j = nlohmann::json::parse(prefs.loadFileAsString().toStdString());
+            if (j.contains("provider") && j["provider"].is_object()) {
+                fb::ProviderChoice choice;
+                fb::from_json(j["provider"], choice);
+                session.setProvider(choice);
+            }
+        } catch (const std::exception&) {
+            // A broken file means the managed default.
+        }
+    }
     configurePreviewSynth(synth);
     snapshotState();
     startTimerHz(30);
@@ -355,6 +368,12 @@ void FlowstateProcessor::timerCallback() {
     pumpCapture();
     audition.collect();
 
+    // While the Studio is open, ask the service for its health every 15 s, so the connection meter is true.
+    if (eventListener && ++healthTicks >= 15 * 30) {
+        healthTicks = 0;
+        checkService();
+    }
+
     // The UI's session view depends on capture and on the host's tempo and meter; push a new one
     // only when those change (transport itself goes out at 30 Hz from the editor).
     const auto bars = captureBars();
@@ -427,9 +446,60 @@ void FlowstateProcessor::cancelStream(const std::string& streamId) { service->ca
 
 void FlowstateProcessor::checkService() {
     // A service that can't be reached or is too old for flags turns them off.
-    service->checkHealth([this](std::optional<fb::Health> health) {
-        controller.serviceFeatures(health ? health->features : fb::ServiceFeatures{});
+    service->checkHealth([this](std::optional<fb::Health> health) { controller.serviceHealth(health); });
+}
+
+namespace {
+// The `error` of a non-2xx JSON answer, else a plain one naming the status.
+fb::ErrorInfo answerError(int status, const std::string& body) {
+    if (status == 0) return {fb::ErrorCode::Unavailable, "Can't reach the agent service at " + ServiceClient::serviceUrl().toStdString() + "."};
+    try {
+        fb::ErrorInfo e;
+        fb::from_json(nlohmann::json::parse(body).at("error"), e);
+        return e;
+    } catch (const std::exception&) {
+        return {status >= 500 ? fb::ErrorCode::Unavailable : fb::ErrorCode::BadRequest,
+                "The agent service answered HTTP " + std::to_string(status) + "."};
+    }
+}
+}  // namespace
+
+void FlowstateProcessor::listProviders() {
+    service->listProviders([this](int status, std::string body) {
+        if (status != 200) return controller.providersListed(std::nullopt, answerError(status, body));
+        try {
+            fb::ProviderList list;
+            fb::from_json(nlohmann::json::parse(body), list);
+            controller.providersListed(std::move(list.providers), std::nullopt);
+        } catch (const std::exception& e) {
+            controller.providersListed(std::nullopt, fb::ErrorInfo{fb::ErrorCode::Internal,
+                                                                   std::string("The provider list can't be read: ") + e.what()});
+        }
     });
+}
+
+std::optional<fb::ErrorInfo> FlowstateProcessor::startSignIn(const std::string& streamId, const fb::SignInRequest& request) {
+    return service->startSignIn(streamId, request);
+}
+
+void FlowstateProcessor::answerSignIn(const fb::SignInAnswer& answer) {
+    service->answerSignIn(answer, [this](int status, std::string body) {
+        if (status != 200) controller.signInAnswerFailed(answerError(status, body));
+    });
+}
+
+void FlowstateProcessor::saveProvider(const std::optional<fb::ProviderChoice>& provider) {
+    nlohmann::json j;
+    if (provider) fb::to_json(j["provider"], *provider);
+    else j["provider"] = nullptr;
+    const auto prefs = ServiceClient::serviceFile().getSiblingFile("prefs.json");
+    prefs.getParentDirectory().createDirectory();
+    prefs.replaceWithText(juce::String(j.dump()));
+}
+
+void FlowstateProcessor::openUrl(const std::string& url) {
+    // Only web pages: a sign-in page never needs another scheme.
+    if (url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0) juce::URL(juce::String(url)).launchInDefaultBrowser();
 }
 
 void FlowstateProcessor::releaseFocus(fb::FocusReason) {

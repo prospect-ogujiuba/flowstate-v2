@@ -13,6 +13,18 @@ The backend comes from the environment (`selectionFromEnv` in `src/backends.ts`)
 | `claude-code` (default): headless Claude Code on your own subscription. Dev and evals only. | nothing | your `claude` login |
 | `pi`: any provider pi-ai supports | `FLOWSTATE_PLANNER_BACKEND=pi`, then `--provider <id> --model <id>` | the provider's usual variable: `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ... |
 
+### Your own subscription, for the CLI (dev only)
+
+Users sign in from the Studio (see "Sign-in" below). For the planner CLI and evals, you can use your own subscription login in place of an API key:
+
+```sh
+npm run -w cloud login -- openai     # Sign in with ChatGPT; writes ~/.config/flowstate/credentials.json (mode 0600)
+export FLOWSTATE_PLANNER_CREDENTIALS=~/.config/flowstate/credentials.json
+export FLOWSTATE_PLANNER_BACKEND=pi FLOWSTATE_PLANNER_PROVIDER=openai FLOWSTATE_PLANNER_MODEL=gpt-5.5
+```
+
+This also sets the service's managed default to your subscription, so a service with tester tokens refuses to start with it.
+
 Optional: `FLOWSTATE_PLANNER_REASONING` (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`; default `high`). An unknown model fails fast and lists the provider's known model ids.
 
 Keep keys in your shell profile or a local, untracked env file, never in the repo.
@@ -79,6 +91,20 @@ Routes (contract: `docs/bridge-spec.md`, "Plugin ↔ agent service"):
 - `GET /v1/health`
 - `POST /v1/plan` with a `PlanRequest`: an SSE stream of `header`, `partStarted`/`partDone` per part, then `done` or `error`. Close the connection to cancel; the provider call stops with it.
 - `POST /v1/edit` with an `EditRequest` (`edit`, `vary` or `addPart` on the current score). It streams the edited head, the changed parts only, a one-line `message`, then `done` with the whole edited score. Locked parts never change; a question gets a text answer (`done` with `null`).
+
+- `GET /v1/providers`: every provider pi-ai has, with its key and sign-in methods and its models.
+- `POST /v1/auth/login` with a `SignInRequest`: the provider's own sign-in, as an SSE stream that ends with a sealed handle. `POST /v1/auth/answer` answers its prompts.
+
+### Sign-in
+
+Users connect a provider from the Studio's Settings: with its sign-in (their account or subscription) or with its API key. The plugin keeps the handle (`fsc1.<id>.<key>`) in the OS keychain and sends it like a key. The service keeps the provider's tokens in its vault, encrypted with the key in the handle, and refreshes them there (`src/signin.ts`; `docs/bridge-spec.md`, "Providers and sign-in").
+
+| Variable | Effect |
+| --- | --- |
+| `FLOWSTATE_FEATURE_SIGNIN` | `0` turns sign-in off (default on) |
+| `FLOWSTATE_SERVICE_VAULT` | Where the sealed tokens are kept (default `~/.config/flowstate/vault`) |
+
+A browser sign-in returns to a loopback address on the service's machine (for ChatGPT, `127.0.0.1:1455`). With the service on your machine (on WSL too), it finishes by itself. With a hosted service, the user pastes the address from the browser into the Studio.
 
 Try it with the fixture request:
 

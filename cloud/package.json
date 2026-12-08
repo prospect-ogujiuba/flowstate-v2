@@ -8,11 +8,12 @@
     "serve": "tsx src/serve.ts",
     "test": "tsx --test src/*.test.ts",
     "token": "tsx src/cli-token.ts",
+    "login": "tsx src/cli-login.ts",
     "capture": "tsx src/cli-capture.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "^1.0.0",
-    "@earendil-works/pi-ai": "^1.0.0",
+    "@earendil-works/pi-agent-core": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.8.0",
     "@flowstate/schema": "*",
     "typebox": "^1.3.27",
     "zod": "^4.1.0"

@@ -145,7 +145,7 @@ Nothing in it is secret. IR plus seeds stays well under 1 MB, because the plugin
 
 ### Secrets
 
-`setApiKey.key` is the only secret on the bridge. The plugin must not log that command, echo it back, or keep the key after writing it to the keychain (P1-12). Request logs record the command `type` only.
+`setApiKey.key` and `signInReply.value` are the secrets on the bridge. The plugin must not log these commands, echo them back, or keep their values after use: a key goes to the keychain (P1-12), and an answer goes to the service. Request logs record the command `type` only.
 
 Keys (P1-12):
 - `setApiKey` writes the key to the OS keychain under the provider id: the macOS Keychain (a generic password, service `Flowstate`, account the provider id) or Windows Credential Manager (a generic credential `Flowstate/<provider>`, kept for this user on this machine). `key: null` deletes it. Linux builds, which are for development, have no keychain and list `apiKey` in `unavailable`.
@@ -154,12 +154,28 @@ Keys (P1-12):
 - When `byok` is on and the session's provider has a stored key, each request reads it from the keychain and sends it in `x-flowstate-provider-key`, only to an `https` service or a loopback address (else the request answers `unavailable`). The managed default (`provider: null`) never sends a key. The key is in no session, saved state, reply or log.
 - The keychain is the authority: several instances share it, and each request reads it afresh. On macOS, an item made by one host app may prompt for access the first time another host reads it.
 
+### Providers and sign-in
+
+The user can connect any provider that pi-ai supports, in one of two ways: an API key (`setApiKey`, above), or a sign-in with their account or subscription with that provider (P1-24). The service gets the list from pi-ai, so a provider that pi-ai adds appears in the Studio with no change to Flowstate.
+
+- `listProviders` asks the service for its list (`GET /v1/providers`). The answer comes as a `providers` event: every pi-ai provider with a key or a sign-in, with its chat models. `keyLabel` names its key, and `signIn` is the label of its sign-in button, or `null` when it has none. `subscription` says that the sign-in uses the user's own subscription. When the service can't be asked, `providers` is `null` and `error` says why.
+- `signIn` starts the provider's own sign-in. One runs at a time (`busy` otherwise). Like a key, it needs a keychain (the `apiKey` gap) and the `byok` flag. The plugin relays its progress as `signIn` events, each holding the whole `SignInState`:
+  - `starting`, then `waiting` with the page to sign in on (`url`, which the plugin also opens in the browser), or a device `code` to enter on `url`.
+  - `prompt` is a question the sign-in waits on; `signInReply` answers it. A `code` prompt asks for the address the browser ended on. It is a fallback for when the browser can't return to the service by itself; the sign-in also finishes without it.
+  - `done`: the sign-in is in the keychain under the provider id, in the place of any key, and `Settings.hasKey` is true for that provider. `failed` carries an `error`. `cancelled` follows `cancelSignIn`.
+- A sign-in is stored and sent like a key: in the keychain, and in `x-flowstate-provider-key` for requests on that provider. `setApiKey` with `key: null` signs out.
+- The provider choice (`setProvider`) is one per machine, like the keychain: the plugin saves it in `prefs.json` next to `service.json`, and every instance and project starts with it. It is not a secret.
+- `Settings.managed` names the model the managed default uses (from `Health.managed`), so the Studio can say what "Flowstate (no setup)" runs on.
+- `Settings.limits` is the session provider's subscription usage: one `UsageWindow` per limit (for example the 5-hour and weekly windows), as the provider reported it on the last request from this instance. It is `null` until a request reports one. The service reads it from the provider's response headers (`cloud/src/usage.ts`: Codex's `x-codex-primary-*` and `x-codex-secondary-*`, Anthropic's `anthropic-ratelimit-unified-*`) and sends it as a `usage` event before `done`. `Settings.usage` stays for Flowstate's own credits.
+
+What the keychain holds is a handle (`fsc1.<id>.<key>`, 81 characters), not the provider's tokens. Tokens are too large for a keychain entry, and some providers replace the refresh token at each refresh. The service keeps the tokens in its vault, encrypted (AES-256-GCM) with the key in the handle, and refreshes them there. The service does not keep the handle, so it can read the tokens only during a request that sends the handle.
+
 ## Plugin ↔ agent service
 
 HTTPS with JSON bodies:
 - `POST /v1/plan` takes a `PlanRequest`.
 - `POST /v1/edit` takes an `EditRequest`.
-- `GET /v1/health` returns `Health`: the protocol, the service's version and its release flags (`features.byok`). The plugin asks for it each time the editor says `hello`, and mirrors `byok` into `Settings.byokEnabled`. Until it answers, or when the service can't be reached, BYOK is off.
+- `GET /v1/health` returns `Health`: the protocol, the service's version and its release flags (`features.byok`). The plugin asks for it each time the editor says `hello`, and every 15 s while the editor is open. It mirrors `byok` into `Settings.byokEnabled`, and the answer into `Settings.service` (`connected`, `unreachable`, or `unknown` before the first answer), which drives the Studio's connection meter. Until it answers, or when the service can't be reached, BYOK is off.
 
 Both POSTs answer with an SSE stream. Each `data:` line is one `ServiceEvent`:
 
@@ -167,7 +183,7 @@ Both POSTs answer with an SSE stream. Each `data:` line is one `ServiceEvent`:
 2. For each part, harmony first and then drums, bass and melody: `partStarted`, then `partDone` with the complete `Part`. The plugin realizes it and swaps it in on the next bar.
 3. `done`: the complete, validated `Score`, or `null` when the request was answered with text only. Alternatively `error`, at any point, with an `ErrorInfo`.
 
-`message` (text for the thread) can arrive at any point before `done`.
+`message` (text for the thread) can arrive at any point before `done`, and so can `usage` (a subscription's reported limits, see "Providers and sign-in").
 
 Details of the stream (P1-4):
 - A `header` can come again before the first `partDone`, when a repair rewrote the whole plan. The later one replaces the earlier.
@@ -209,9 +225,17 @@ Variations: the plugin sends one `PlanRequest` per variation, concurrently.
 
 The client aborts the HTTP request to cancel, and the service stops the provider stream (P1-4).
 
+Providers and sign-in (P1-24):
+- `GET /v1/providers` returns a `ProviderList` from pi-ai's catalog. With sign-in turned off (`FLOWSTATE_FEATURE_SIGNIN=0`), no provider has a `signIn` label, and providers that only sign in are left out.
+- `POST /v1/auth/login` takes a `SignInRequest` and runs the provider's sign-in. It answers with an SSE stream: `signInStarted` (the `loginId`), then any of `signInUrl`, `signInCode`, `signInPrompt` and `signInInfo`, then `signedIn` with the handle and `done` (score `null`), or `error`. Closing the connection cancels it. A sign-in that takes more than 10 minutes fails with `cancelled`.
+- `POST /v1/auth/answer` takes a `SignInAnswer` (the `loginId`, the prompt's `promptId` and the answer). It returns `{"ok": true}`, or HTTP 404 when no sign-in waits on that prompt.
+- A provider's browser sign-in returns to a loopback address (for example `127.0.0.1:1455`). The service listens there during the sign-in, so this works when the service runs on the user's machine. A hosted service can't receive it; there the user pastes the address from the browser into the `code` prompt.
+- A request with a handle uses the sign-in for its provider only. A provider choice from another provider answers `bad_request`: it would otherwise use the service's own key. A handle that doesn't open (malformed, signed out, or from another service) answers `unauthorized`.
+- The vault is a folder of files that only this user can read (`FLOWSTATE_SERVICE_VAULT`, default `~/.config/flowstate/vault`). Logs record `credential: "signIn"` and never a handle.
+
 Access (P1-13): the hosted service needs a tester token in `Authorization: Bearer <token>` on `/v1/plan` and `/v1/edit`. A missing or unknown token answers HTTP 401 with an `unauthorized` error event. Each tester has limits: streams open at once (default 4, so a 4-variation generate fits) and requests started in the last hour (default 120). Over a limit, the answer is HTTP 429 with `Retry-After` and a `rate_limited` error event. `/v1/health` needs no token. A local service started without a tokens file (`npm run serve`) is open, and it only listens on a loopback address.
 
-`provider: null` uses the managed default. A provider choice without a key must be one the service offers with managed access; anything else needs a key. A BYOK key travels in the `x-flowstate-provider-key` header, never in a body, so request bodies and logs stay free of secrets.
+`provider: null` uses the managed default. A provider choice without a key must be one the service offers with managed access; anything else needs a key or a sign-in. A BYOK key travels in the `x-flowstate-provider-key` header, never in a body, so request bodies and logs stay free of secrets.
 
 ### The plugin's client
 
@@ -274,5 +298,6 @@ Each is additive, so it can arrive as new commands, events or nullable keys.
 The repo wins where the two disagree (see `CLAUDE.md`):
 
 - **Keys and providers.** The proposal says "no API keys, no provider choice" and puts BYOK in the account, server-side. The roadmap (2026-09-28) ships BYOK from day one behind the `byok` flag, stores keys in the OS keychain (P1-12) and lets the user choose a provider (P1-1). Hence `setApiKey`, `setProvider` and the key header.
-- **Accounts.** Browser sign-in and credits aren't part of Phase 1. `Settings.usage` is there for the service to fill in.
+- **Accounts.** Flowstate accounts and credits aren't part of Phase 1. `Settings.usage` is there for the service to fill in.
+- **Subscriptions.** The proposal dropped sign-in with a consumer subscription (2026-09-28). P1-24 (2026-12-07) brings back sign-in with a provider account or subscription, through pi-ai's own flows, next to keys and the managed default.
 - **Schema tooling.** The proposal suggests JSON Schema or TypeBox. The repo already uses Zod for the IR, so the bridge uses Zod too and emits JSON Schema from it.

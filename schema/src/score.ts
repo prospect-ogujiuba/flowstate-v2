@@ -184,7 +184,7 @@ export const Block = z.object({
   repeatEvery: z.number().nullable().optional().describe("Motif repeat period in beats; 0 = once"),
   drums: z.array(DrumLane).nullable().optional(),
   groove: GrooveName.nullable().optional().describe("Drums: a named groove; lanes in `drums` only add voices it doesn't have"),
-  fill: Fill.nullable().optional(),
+  fill: Fill.nullable().optional().describe("Drums: a fill in the block's last bar; mark section changes, not every phrase"),
   notes: z.array(LiteralNote).nullable().optional(),
   articulation: Articulation.nullable().optional(),
 });

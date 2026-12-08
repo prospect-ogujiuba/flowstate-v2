@@ -126,6 +126,8 @@ Acceptance:
 
 **Update 2026-10-02:** `pi-agent-core` joins `pi-ai` (P1-18). The lockfile test then allows exactly those two plus `pi-telemetry`, and still rejects the coding agent, TUI, server, protocol, client, chord and the sqlite session backends.
 
+**Update 2026-12-07:** `pi-ai` and `pi-agent-core` go from 1.0.0 to 1.8.0 with no code change. 1.8 adds `pi-schema` (JSON Schema validation, no dependencies, no shell or file access), which the lockfile test now allows.
+
 ### P1-2 Latency: from 62 s to the targets — `done` (2026-10-02: targets met on DeepSeek Flash, thinking off; per-route models and prompt caching move to P1-4)
 Done so far (2026-10-01):
 - Where the time goes: in the P1-1 runs a minified score is about 5.4 KB (roughly 2k tokens), but the planner averaged 11–20k output tokens. Most of the output is thinking at reasoning `high`.
@@ -565,6 +567,22 @@ Acceptance:
 - A note added, moved, resized or deleted in the Studio plays and drags exactly as edited, and stays after the density knob, a re-roll and an edit of that part.
 - Every other note and part realizes byte-identically; a score without `touch` realizes as before.
 - The editor works by keyboard alone, and Space still reaches the DAW.
+
+### P1-24 Sign in with any provider pi-ai supports — `doing` (built 2026-12-07; the owner's DAW check is next)
+The owner asked (2026-12-07) for every way to connect that pi-ai allows: the user's own subscription, their API key, or no setup at all. Producers who don't want to set anything up keep the managed default (Flowstate accounts and credits come later). A sign-in or key pays for its own requests, so the service never pays for another person's model calls.
+Done (semantics in `docs/bridge-spec.md`, "Providers and sign-in"):
+- **Service:** `GET /v1/providers` lists pi-ai's providers (42 today), with each one's key and sign-in methods and its chat models. `POST /v1/auth/login` runs the provider's own pi-ai sign-in as an SSE stream, and `POST /v1/auth/answer` answers its prompts. The tokens stay in the service's vault, encrypted with a key only the plugin's handle holds (`cloud/src/signin.ts`). A request with a handle runs on a pi-ai collection that holds only that credential, and on that provider only. `FLOWSTATE_FEATURE_SIGNIN=0` turns sign-in off.
+- **Plugin:** `listProviders`, `signIn`, `signInReply` and `cancelSignIn`, with `providers` and `signIn` events. The plugin opens the sign-in page in the browser and keeps the handle in the keychain in the place of a key, so requests send it like a key.
+- **Studio:** Settings lists the service's providers and their models. A provider with a sign-in shows its own button ("Sign in with ChatGPT"); the progress shows the page, a device code, or a question; Cancel stops it. A key field stays next to it. When the sign-in finishes, the chosen model is used at once.
+- Tests: the vault (only the handle opens it, a refresh stays under the same handle, nothing readable on disk), a sign-in only for its own provider, the stream and answer routes with a fake pi-ai provider, the controller's relay, and the Studio by keyboard against the mock.
+- Seen working on the real service: the provider list and the ChatGPT sign-in up to the browser page.
+- Owner in Ableton (2026-12-07, Windows, local build): signed in with OpenAI Codex (ChatGPT Plus/Pro) and generated on `gpt-5.6-luna`: 4 plans and 4 edits, no errors, first part 4–7 s, full plan 10–22 s.
+- Fixes from that session: once signed in, Settings shows Sign out only (no second sign-in button or key field); the footer shows the bar in the idea ("Bar 3 of 4"), not the host's song bar; the connection meter follows the service's health (`Settings.service`, checked every 15 s while the Studio is open); the instant sketch takes the idea's part ids by lane, so muted parts stay muted while it plays.
+
+Left: the owner signs in with a real subscription in Ableton and generates with it; the macOS keychain check; which subscription sign-ins to offer to testers (each provider's terms; a flag per provider if needed).
+Acceptance:
+- In a DAW, a user signs in with a subscription, generates, reopens the project, and generates again without signing in again.
+- No token or handle is in saved state, logs or the repo. Signing out removes the handle.
 
 ### P1-14 Installers and signing — `todo` (needs the owner's Apple Developer and Windows signing accounts)
 - macOS: a `.pkg` with VST3, AU and Standalone, Developer ID signed and notarized.

@@ -3,21 +3,26 @@
 //   GET  /v1/health  Health
 //   POST /v1/plan    PlanRequest -> SSE stream of ServiceEvents: header, partStarted/partDone per part, done or error
 //   POST /v1/edit    EditRequest -> SSE; a skeleton in Phase 1 (validates, then answers `unavailable`)
+//   GET  /v1/providers      ProviderList: pi-ai's providers, with their key and sign-in methods
+//   POST /v1/auth/login     SignInRequest -> SSE: the provider's sign-in, ending in a sealed handle (signin.ts)
+//   POST /v1/auth/answer    SignInAnswer: the user's answer to a sign-in prompt
 // A BYOK key arrives in the x-flowstate-provider-key header. It never goes into a log line or an error message.
 // Hosted (P1-13), plan and edit need a tester token (`Authorization: Bearer`) and keep to per-tester limits (access.ts).
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import {
-  BRIDGE_ID, EditRequest, Health, PlanRequest, ServiceEvent,
+  BRIDGE_ID, EditRequest, Health, PlanRequest, ProviderList, ServiceEvent, SignInAnswer, SignInRequest,
   type ErrorCode, type Part, type ProviderChoice, type Score,
 } from "@flowstate/schema";
 import { Access, DEFAULT_LIMITS, parseTokens, RateLimited } from "./access.ts";
-import { backendFor, selectionFromEnv, type Backend, type ModelSelection } from "./backends.ts";
+import { backendFor, builtinCollection, selectionFromEnv, type Backend, type ModelSelection } from "./backends.ts";
 import { editScore, rulesFor, type EditRequest as EditorRequest } from "./editor.ts";
 import { errorCode, FlowstateError } from "./errors.ts";
 import type { Role } from "./part-stream.ts";
 import { INTENT_LANES, keepsReference, keptDraft, planScore, type PlanRequest as PlannerRequest } from "./planner.ts";
+import { deviceIdFrom, isSealedKey, providerList, SignIns, Vault } from "./signin.ts";
+import { limitHeaderNames, usageFromHeaders } from "./usage.ts";
 
 export interface ServiceConfig {
   /** Reported by the health endpoint: the build id, or "dev". */
@@ -28,6 +33,8 @@ export interface ServiceConfig {
   managedAlso: string[];
   /** Release flags (docs/roadmap.md): `byok` turns bring-your-own-key on or off without a code change. */
   features: { byok: boolean };
+  /** Sign-in with a provider account or subscription (FLOWSTATE_FEATURE_SIGNIN; default on). Null = off. */
+  signIn?: { vault: Vault; signIns: SignIns } | null;
   /** SSE comment interval, so proxies with an idle timeout keep the stream open (P1-13). */
   keepaliveMs: number;
   /** One line per finished request. Never receives keys, headers or prompt text. */
@@ -61,11 +68,17 @@ export function configFromEnv(): ServiceConfig {
     managed,
     managedAlso: (process.env.FLOWSTATE_SERVICE_MANAGED_MODELS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
     features: { byok: flag(process.env.FLOWSTATE_FEATURE_BYOK, true) },
+    signIn: flag(process.env.FLOWSTATE_FEATURE_SIGNIN, true) ? signInFromEnv() : null,
     keepaliveMs: 15_000,
     log: (line) => console.log(JSON.stringify(line)),
     backendFor: (sel) => backendFor(sel),
     access: accessFromEnv(),
   };
+}
+
+function signInFromEnv(): { vault: Vault; signIns: SignIns } {
+  const vault = Vault.fromEnv();
+  return { vault, signIns: new SignIns(vault, deviceIdFrom(vault)) };
 }
 
 function accessFromEnv(): Access | null {
@@ -98,10 +111,19 @@ export function createService(config: ServiceConfig): http.Server {
 async function route(config: ServiceConfig, req: http.IncomingMessage, res: http.ServerResponse) {
   const url = (req.url ?? "/").split("?")[0];
   if (req.method === "GET" && url === "/v1/health") {
-    const health: Health = { protocol: BRIDGE_ID, version: config.version, ok: true, features: config.features };
+    const health: Health = {
+      protocol: BRIDGE_ID, version: config.version, ok: true, features: config.features,
+      managed: { provider: config.managed.provider, model: config.managed.model },
+    };
     return json(res, 200, Health.parse(health));
   }
   if (req.method === "POST" && (url === "/v1/plan" || url === "/v1/edit")) return stream(config, url, req, res);
+  if (req.method === "GET" && url === "/v1/providers") {
+    const providers = providerList(builtinCollection(), { signIn: Boolean(config.signIn) });
+    return json(res, 200, ProviderList.parse({ protocol: BRIDGE_ID, providers }));
+  }
+  if (req.method === "POST" && url === "/v1/auth/login") return signInStream(config, req, res);
+  if (req.method === "POST" && url === "/v1/auth/answer") return signInAnswer(config, req, res);
   json(res, 404, { error: { code: "bad_request", message: `no route ${req.method} ${url}` } });
 }
 
@@ -128,9 +150,18 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
 const zodIssues = (error: { issues: { path: PropertyKey[]; message: string }[] }) =>
   error.issues.slice(0, 5).map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
 
-/** The model for a request: the managed default, another managed model, or the user's own key (BYOK). */
+/** The model for a request: the managed default, another managed model, the user's sign-in, or their own key (BYOK). */
 export function selectionFor(config: ServiceConfig, provider: ProviderChoice | null, key: string | undefined): ModelSelection {
   const reasoning = config.managed.reasoning ? { reasoning: config.managed.reasoning } : {};
+  if (key !== undefined && isSealedKey(key)) {
+    if (!config.signIn) throw new FlowstateError("unavailable", "Signing in is turned off");
+    if (!provider) throw new FlowstateError("bad_request", "a sign-in needs a provider and model");
+    const opened = config.signIn.vault.open(key);
+    // A sign-in pays for its own provider only; a model from another provider would fall back to the service's keys.
+    if (opened.provider !== provider.provider)
+      throw new FlowstateError("bad_request", `You signed in to ${opened.provider}; choose one of its models, or sign in to ${provider.provider}`);
+    return { ...provider, credential: { kind: "signIn", store: opened.store }, ...reasoning };
+  }
   if (key !== undefined) {
     if (!config.features.byok) throw new FlowstateError("unavailable", "Using your own key is turned off");
     if (!provider) throw new FlowstateError("bad_request", "a key needs a provider and model");
@@ -152,7 +183,10 @@ async function stream(config: ServiceConfig, url: string, req: http.IncomingMess
   const rawKey = req.headers[KEY_HEADER];
   const key = Array.isArray(rawKey) ? rawKey[0] : rawKey;
   const redact = (text: string) => (key && key.length >= 4 ? text.split(key).join("[key]") : text);
-  const line: Record<string, unknown> = { at: new Date(started).toISOString(), requestId, route: url, credential: key === undefined ? "managed" : "byok" };
+  const line: Record<string, unknown> = {
+    at: new Date(started).toISOString(), requestId, route: url,
+    credential: key === undefined ? "managed" : isSealedKey(key) ? "signIn" : "byok",
+  };
 
   // Cancelling: the client closes the connection, and the provider stream stops with it.
   const abort = new AbortController();
@@ -193,6 +227,9 @@ async function stream(config: ServiceConfig, url: string, req: http.IncomingMess
 
   // What the request runs: a plan or an edit, both streaming the same events.
   let job: (hooks: JobHooks) => Promise<JobResult>;
+  // The provider's last response headers, for a subscription's usage (usage.ts).
+  let lastHeaders: Record<string, string> | null = null;
+  const watch = (sel: ModelSelection): ModelSelection => ({ ...sel, onResponse: (h) => void (lastHeaders = h) });
   try {
     if (config.access) {
       const tester = config.access.authenticate(req.headers.authorization);
@@ -206,7 +243,7 @@ async function stream(config: ServiceConfig, url: string, req: http.IncomingMess
       const body = parsed.data;
       const edit: EditorRequest = { kind: body.kind, prompt: body.prompt, score: body.score, partIds: body.partIds, role: body.role, history: body.history };
       rulesFor(edit); // a request that can't be served fails before the stream
-      const selection = selectionFor(config, body.provider, key);
+      const selection = watch(selectionFor(config, body.provider, key));
       Object.assign(line, { kind: body.kind, historySteps: body.history.length, provider: selection.provider, model: selection.model, promptChars: body.prompt.length });
       const backend = config.backendFor(selection);
       job = async (hooks) => {
@@ -219,7 +256,7 @@ async function stream(config: ServiceConfig, url: string, req: http.IncomingMess
       const body = parsed.data;
       const planned = plannerRequest(body);
       keptDraft(planned);
-      const selection = selectionFor(config, body.provider, key);
+      const selection = watch(selectionFor(config, body.provider, key));
       Object.assign(line, { provider: selection.provider, model: selection.model, promptChars: body.prompt.length });
       const backend = config.backendFor(selection);
       job = async (hooks) => {
@@ -254,6 +291,11 @@ async function stream(config: ServiceConfig, url: string, req: http.IncomingMess
     if (result.validationErrors.length > 0)
       throw new FlowstateError("invalid_score", `the ${url === "/v1/edit" ? "edit" : "plan"} is still invalid after repairs: ${result.validationErrors.slice(0, 3).join("; ")}`);
     if (result.message) send({ type: "message", text: result.message });
+    if (lastHeaders) {
+      const windows = usageFromHeaders(lastHeaders);
+      if (windows.length > 0) send({ type: "usage", provider: String(line.provider), windows });
+      line.limitHeaders = limitHeaderNames(lastHeaders);
+    }
     // An edit streams only the parts it changed; the rest are the request's. A text-only answer has no score.
     if (result.score && !headerSent) sendWhole(send, result.score, result.changed);
     send({ type: "done", score: result.score });
@@ -316,4 +358,72 @@ function lanesFor(req: PlanRequest): string[] {
   if (keepsRiff && lanes.length === 0) throw new FlowstateError("bad_request", "what was played already fills every lane asked for: choose another way to use it");
   if (req.keep && lanes.length === 0) throw new FlowstateError("bad_request", "every requested part is locked: unlock one to generate");
   return lanes;
+}
+
+// ---------- Sign-in (signin.ts) ----------
+
+// POST /v1/auth/login: the provider's own sign-in flow as an SSE stream of sign-in events, ending with
+// `signedIn` and `done` (score null), or `error`. Closing the connection cancels it.
+async function signInStream(config: ServiceConfig, req: http.IncomingMessage, res: http.ServerResponse) {
+  const started = Date.now();
+  const line: Record<string, unknown> = { at: new Date(started).toISOString(), route: "/v1/auth/login" };
+  const abort = new AbortController();
+  res.on("close", () => {
+    if (!res.writableFinished) abort.abort();
+  });
+  let keepalive: NodeJS.Timeout | undefined;
+  let release = () => {};
+  const open = (status: number) => {
+    res.writeHead(status, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", "x-accel-buffering": "no" });
+    res.flushHeaders();
+    if (status === 200) keepalive = setInterval(() => res.write(": keepalive\n\n"), config.keepaliveMs);
+  };
+  const send = (event: ServiceEvent) => {
+    if (!res.destroyed) res.write(`data: ${JSON.stringify(ServiceEvent.parse(event))}\n\n`);
+  };
+  const finish = (status: string, extra: Record<string, unknown> = {}) => {
+    clearInterval(keepalive);
+    release();
+    if (!res.destroyed) res.end();
+    config.log({ ...line, status, ms: Date.now() - started, ...extra });
+  };
+  try {
+    if (!config.signIn) throw new FlowstateError("unavailable", "Signing in is turned off");
+    if (config.access) {
+      const tester = config.access.authenticate(req.headers.authorization);
+      line.tester = tester;
+      release = config.access.admit(tester);
+    }
+    const parsed = SignInRequest.safeParse(await readBody(req));
+    if (!parsed.success) throw new FlowstateError("bad_request", `invalid SignInRequest: ${zodIssues(parsed.error)}`);
+    line.provider = parsed.data.provider;
+    open(200);
+    await config.signIn.signIns.run(parsed.data.provider, send, abort.signal);
+    send({ type: "done", score: null });
+    finish("done");
+  } catch (err) {
+    const code = abort.signal.aborted ? "cancelled" : errorCode(err);
+    // A sign-in error may quote the provider's answer, never a token: the flow's errors carry no credentials.
+    const message = code === "internal" ? "internal error" : err instanceof Error ? err.message : String(err);
+    if (!res.headersSent) open(STATUS[code] ?? 502);
+    send({ type: "error", error: { code, message } });
+    finish(code === "cancelled" ? "cancelled" : "error", { code });
+  }
+}
+
+// POST /v1/auth/answer: the answer to a sign-in prompt. 200 {ok: true}, or 404 when nothing waits on it.
+async function signInAnswer(config: ServiceConfig, req: http.IncomingMessage, res: http.ServerResponse) {
+  try {
+    if (!config.signIn) throw new FlowstateError("unavailable", "Signing in is turned off");
+    if (config.access) config.access.authenticate(req.headers.authorization);
+    const parsed = SignInAnswer.safeParse(await readBody(req));
+    if (!parsed.success) throw new FlowstateError("bad_request", `invalid SignInAnswer: ${zodIssues(parsed.error)}`);
+    const { loginId, promptId, value } = parsed.data;
+    if (!config.signIn.signIns.answer(loginId, promptId, value))
+      return json(res, 404, { error: { code: "bad_request", message: "No sign-in is waiting on that answer" } });
+    json(res, 200, { ok: true });
+  } catch (err) {
+    const code = errorCode(err);
+    json(res, STATUS[code] ?? 500, { error: { code, message: code === "internal" ? "internal error" : (err as Error).message } });
+  }
 }

@@ -243,7 +243,7 @@ private:
                 text.append(buffer, static_cast<size_t>(n));
             }
             if (text.rfind("GET /v1/health", 0) != 0) break;
-            const auto body = json{{"protocol", "flowstate.bridge.v0"}, {"version", "test"}, {"ok", true}, {"features", {{"byok", byok.load()}}}}.dump();
+            const auto body = json{{"protocol", "flowstate.bridge.v0"}, {"version", "test"}, {"ok", true}, {"features", {{"byok", byok.load()}}}, {"managed", nullptr}}.dump();
             send("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
                  "\r\nConnection: close\r\n\r\n" + body);
             ++healthChecks;
