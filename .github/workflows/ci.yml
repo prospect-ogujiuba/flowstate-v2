@@ -82,18 +82,19 @@ jobs:
             echo "::error::Generated files are stale. Run 'npm run schema' and commit the result."
             exit 1
           fi
-      - name: Playwright browsers (UI tests)
-        # The Ubuntu mirror is sometimes slow or broken: apt retries and times out on its own (never killed
-        # mid-install, which leaves the dpkg lock held); the browser download is retried separately.
-        timeout-minutes: 30
-        run: |
-          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nDPkg::Lock::Timeout "300";\n' | sudo tee /etc/apt/apt.conf.d/99ci-retries
-          sudo apt-get update || true
-          npx -w ui playwright install-deps chromium webkit
-          for try in 1 2 3; do
-            npx -w ui playwright install chromium webkit && exit 0
-            echo "::warning::playwright browser download try $try failed"
-            sleep 10
-          done
-          exit 1
-      - run: npm run --workspaces --if-present test
+      # The Studio's Playwright tests run in the ui job, in Playwright's own image.
+      - run: npm run --if-present test -w schema -w cloud -w evals -w library
+
+  ui:
+    runs-on: ubuntu-24.04
+    # Browsers and their system packages come in the image, so the Ubuntu mirror is never needed.
+    # Keep its version the same as @playwright/test in package-lock.json.
+    container: mcr.microsoft.com/playwright:v1.63.0-noble
+    timeout-minutes: 30
+    env:
+      HOME: /root
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - name: Studio and design system (Playwright)
+        run: npm run -w ui test

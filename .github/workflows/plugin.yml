@@ -232,27 +232,14 @@ jobs:
 
   ui:
     runs-on: ubuntu-24.04
+    # Browsers and their system packages come in the image (see ci.yml's ui job).
+    container: mcr.microsoft.com/playwright:v1.63.0-noble
+    timeout-minutes: 30
+    env:
+      HOME: /root
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
       - run: npm ci
-      - name: Playwright browsers
-        # The Ubuntu mirror is sometimes slow or broken: apt retries and times out on its own (never killed
-        # mid-install, which leaves the dpkg lock held); the browser download is retried separately.
-        timeout-minutes: 30
-        run: |
-          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nDPkg::Lock::Timeout "300";\n' | sudo tee /etc/apt/apt.conf.d/99ci-retries
-          sudo apt-get update || true
-          npx -w ui playwright install-deps chromium webkit
-          for try in 1 2 3; do
-            npx -w ui playwright install chromium webkit && exit 0
-            echo "::warning::playwright browser download try $try failed"
-            sleep 10
-          done
-          exit 1
       - name: Studio and design system (Playwright)
         run: npm run -w ui test
 
