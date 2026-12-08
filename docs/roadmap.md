@@ -584,6 +584,19 @@ Acceptance:
 - In a DAW, a user signs in with a subscription, generates, reopens the project, and generates again without signing in again.
 - No token or handle is in saved state, logs or the repo. Signing out removes the handle.
 
+### P1-25 Fills that fit, not one snare roll everywhere — `doing` (built 2026-12-08; owner listening left)
+The owner heard the same snare roll in almost every idea. The causes: the `snare_roll` fill had one fixed shape; the planner prompt asked for "fills at phrase ends", so the model put a fill in most blocks, and two thirds of those were `snare_roll` (1749 of 2662 fills in `evals/results`); a 4-bar idea loops, so its fill played every 4 bars; and the instant sketch added a roll to a third of its ideas.
+Done (2026-12-08):
+- **`core`** (`realize_drums.cpp`): a `snare_roll` has one of five seeded shapes (a build that doubles on the last beat, a short last-beat roll, accents in threes, snare into toms, a broken pickup), from the realization seed, the part and the bar. Same IR and seed give the same bytes. Test: 40 seeds give 4 or more shapes, each repeatable. The golden example checksum changed (its roll has a new shape).
+- **Prompt** (`cloud/src/planner.ts`, `docs/ir-spec.md` "Fills"): a fill marks a section change; an idea of 4 bars or less has none unless the user asks; the fill is chosen for the style.
+- **Sketch:** a fill half the time (was two thirds).
+- Measured on the 20 phase0 prompts, DeepSeek Flash, reasoning off: ideas with a snare roll 15 to 1; fills in 4-bar loops 9 to 1; valid plans 18/20 to 20/20.
+
+Left: owner listening in the DAW.
+Acceptance:
+- No snare roll that repeats every loop in a 4-bar idea unless asked for.
+- Two ideas with a `snare_roll` usually sound different.
+
 ### P1-14 Installers and signing — `todo` (needs the owner's Apple Developer and Windows signing accounts)
 - macOS: a `.pkg` with VST3, AU and Standalone, Developer ID signed and notarized.
 - Windows: an installer for VST3 and Standalone, Authenticode signed.
