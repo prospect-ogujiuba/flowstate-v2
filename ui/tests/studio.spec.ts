@@ -850,7 +850,7 @@ test("settings: sign in with a provider's own flow; the handle stays in the plug
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "Settings" });
   // The list is the service's: every provider pi-ai has, with its own sign-in label.
-  expect(await sentOf(page, "listProviders")).toHaveLength(1);
+  await expect.poll(async () => (await sentOf(page, "listProviders")).length).toBe(1);
   await sheet.getByRole("combobox", { name: "Provider" }).selectOption("openai");
   await sheet.getByRole("combobox", { name: "Model" }).selectOption("gpt-6-astra");
   // DeepSeek has no sign-in, only a key.
@@ -873,7 +873,7 @@ test("settings: sign in with a provider's own flow; the handle stays in the plug
   expect(await lastOf(page, "signInReply")).toEqual({ type: "signInReply", promptId: "mock-code", value: "http://127.0.0.1:1455/auth/callback?code=abc" });
   await expect(toast(page, /Signed in/)).toBeVisible();
   // Signing in uses the chosen model at once.
-  expect(await lastOf(page, "setProvider")).toEqual({ type: "setProvider", provider: { provider: "openai", model: "gpt-6-astra" } });
+  await expect.poll(() => lastOf(page, "setProvider")).toEqual({ type: "setProvider", provider: { provider: "openai", model: "gpt-6-astra" } });
   await expect(sheet.getByText(/Connected to OpenAI/)).toBeVisible();
   // Signed in: no second sign-in, no key field.
   await expect(sheet.getByRole("button", { name: "Sign in with ChatGPT" })).toHaveCount(0);

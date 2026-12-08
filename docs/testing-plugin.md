@@ -198,7 +198,7 @@ Report anything that differs, with the host name and version, the OS and the bui
 
 ## 7. Sending a build to testers
 
-The tester package (P1-16) is a zip per platform, built by CI from the verified build, so the zip a tester gets is the one the install smoke ran. Until the signed installers (P1-14) exist, its installer is a script. The repo is private, so testers can't download from Actions themselves.
+The tester package (P1-16) is a zip per platform, built by CI from the verified build, so the zip a tester gets is the one the install smoke ran. Until the signed installers (P1-14) exist, its installer is a script, and the plug-ins are ad-hoc signed on macOS (no Apple Developer account): `install.sh` removes the download quarantine. The repo is public, so anyone can download CI artifacts, but a zip made for one tester holds that tester's token: send those privately, never as a public download.
 
 | In the zip | macOS | Windows |
 | --- | --- | --- |

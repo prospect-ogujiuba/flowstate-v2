@@ -87,6 +87,7 @@ jobs:
         timeout-minutes: 26
         run: |
           for try in 1 2 3; do
+            sudo apt-get update -o Acquire::Retries=3 || true
             timeout 480 npx -w ui playwright install --with-deps chromium webkit && exit 0
             echo "::warning::playwright install try $try failed or timed out"
           done
