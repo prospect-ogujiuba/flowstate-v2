@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ServiceClient.h"
+#include "preview/PreviewEngine.h"
 #include "session/Audition.h"
 #include "session/Capture.h"
 #include "session/Controller.h"
@@ -10,6 +11,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_events/juce_events.h>
 
+#include <array>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -160,8 +162,11 @@ private:
     double captureClockPpq = 0.0;
     AuditionHandoff audition;  // message thread publishes and collects; audio thread takes and releases
     AuditionScheduler scheduler;
-    juce::Synthesiser synth;
-    juce::MidiBuffer outMidi, synthMidi;  // reserved in prepareToPlay
+    preview::Engine synth;                 // the preview instrument (P1-26); prepared in prepareToPlay
+    juce::MidiBuffer outMidi;              // reserved in prepareToPlay
+    static constexpr int kMaxSynthEvents = 4096;
+    std::array<preview::Event, kMaxSynthEvents> synthEvents{};  // this block's events for the preview
+    int numSynthEvents = 0;
     bool previewWasOn = true;
     double freeRunPpq = 0.0;
 

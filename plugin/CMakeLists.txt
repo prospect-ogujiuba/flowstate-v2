@@ -70,7 +70,8 @@ add_library(flowstate_session STATIC
     src/session/PluginState.cpp
     src/session/Session.cpp
     src/session/ServiceSettings.cpp
-    src/session/Sse.cpp)
+    src/session/Sse.cpp
+    src/preview/PreviewEngine.cpp)
 target_include_directories(flowstate_session PUBLIC src)
 target_link_libraries(flowstate_session PUBLIC flowstate_core flowstate::bridge)
 set_target_properties(flowstate_session PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -99,6 +100,17 @@ if(FLOWSTATE_PLUGIN_BUILD_TESTS)
     target_include_directories(flowstate_service_settings_tests SYSTEM PRIVATE ${doctest_SOURCE_DIR})
     flowstate_plugin_warnings(flowstate_service_settings_tests)
     add_test(NAME service_settings COMMAND flowstate_service_settings_tests)
+
+    add_executable(flowstate_preview_tests tests/preview_test.cpp)
+    target_link_libraries(flowstate_preview_tests PRIVATE flowstate_session)
+    target_include_directories(flowstate_preview_tests SYSTEM PRIVATE ${doctest_SOURCE_DIR})
+    flowstate_plugin_warnings(flowstate_preview_tests)
+    add_test(NAME preview COMMAND flowstate_preview_tests)
+
+    # Renders a realized plan through the preview instrument to WAV (P1-26 listening packs).
+    add_executable(fs-preview-render tools/preview_render.cpp)
+    target_link_libraries(fs-preview-render PRIVATE flowstate_session)
+    flowstate_plugin_warnings(fs-preview-render)
 
     add_executable(flowstate_scheduler_tests tests/scheduler_test.cpp)
     target_link_libraries(flowstate_scheduler_tests PRIVATE flowstate_session)

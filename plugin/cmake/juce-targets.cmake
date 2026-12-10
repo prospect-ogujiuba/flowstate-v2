@@ -97,7 +97,7 @@ endif()
 configure_file(src/BuildId.cpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/BuildId.cpp" @ONLY)
 set(_build_id_source "${CMAKE_CURRENT_BINARY_DIR}/generated/BuildId.cpp")
 set(_plugin_sources src/MidiFiles.cpp src/MidiFiles.h src/PluginProcessor.cpp src/PluginProcessor.h
-    src/PreviewSynth.h src/ServiceClient.cpp src/ServiceClient.h src/BuildId.h "${_build_id_source}")
+    src/ServiceClient.cpp src/ServiceClient.h src/BuildId.h "${_build_id_source}")
 # The OS keychain for BYOK keys (P1-12); Linux builds have none.
 if(APPLE)
     set(_keystore_source src/OsKeyStore_mac.cpp)

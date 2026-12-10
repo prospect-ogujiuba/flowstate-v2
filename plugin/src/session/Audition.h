@@ -45,8 +45,18 @@ struct RenderedClip {
     std::vector<ClipEvent> events;  // sorted by ppq, note-offs before note-ons at equal ppq
     double lengthPpq = 0.0;
     double barPpq = 4.0;            // bar length; a queued clip takes over on a multiple of it
+    // The role each channel plays (fb::Role as a number; kNoRole = none), so the preview instrument
+    // gives each part its sound. The scheduler announces them when the clip starts playing.
+    static constexpr std::uint8_t kNoRole = 255;
+    std::array<std::uint8_t, 16> channelRoles = filledRoles();
 
     bool operator==(const RenderedClip&) const = default;
+
+    static std::array<std::uint8_t, 16> filledRoles() noexcept {
+        std::array<std::uint8_t, 16> a{};
+        a.fill(kNoRole);
+        return a;
+    }
 };
 
 // Pre-renders notes into a sorted event list. Notes are clipped to the loop length; a note-off
@@ -92,6 +102,8 @@ class EventSink {
 public:
     virtual ~EventSink() = default;
     virtual void emit(const ScheduledEvent&) noexcept = 0;
+    // A clip starts playing at sampleOffset: the role on each channel (RenderedClip::channelRoles).
+    virtual void roles(int /*sampleOffset*/, const std::array<std::uint8_t, 16>& /*roles*/) noexcept {}
 };
 
 class AuditionScheduler {

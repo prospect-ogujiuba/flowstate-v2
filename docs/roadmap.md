@@ -393,7 +393,10 @@ Done so far (2026-10-02):
 - **Image and server:** `deploy/`: the image (with `fs-analyze`), a devarch-shaped Compose file with Caddy for TLS, and `deploy.sh`, which rolls back if the new build isn't healthy. `deploy/README.md` is the runbook.
 - **CI:** `.github/workflows/service.yml` builds and smoke-tests the image on every change. `npm run deploy:service` is the one command: it pushes to GHCR, deploys over SSH and checks that the public health endpoint reports the new build ID.
 
+- **Usage per tester (2026-12-08):** the service writes each plan and edit to a ledger (`cloud/src/ledger.ts`, `FLOWSTATE_SERVICE_LEDGER`): tester, route, provider and model, who paid (Flowstate's keys, the tester's subscription or key), outcome, time, tokens and list-price cost. Tokens are counted per model reply, so failed and cancelled requests count. No prompts, keys or scores. `npm run -w cloud usage` reports it per tester (`--since`, `--tester`, `--json`). The image keeps the ledger and the sign-in vault in a `flowstate_data` volume (before this, the read-only container had nowhere to write the vault, so sign-in would have failed on the server). The image smoke test checks both.
+
 Left: the owner's server setup and CI secrets (`deploy/README.md`), the first deploy, and a tester build talking to it. The P1-18 session store comes with P1-18 step 4.
+Decided (2026-12-08): Windows first. The macOS check (and a hosted Mac for it) waits.
 Plan (2026-10-01): a Hetzner server running the service in Podman, set up with the owner's devarch setup. The service is light and I/O-bound: it holds each streamed plan open for 1–2 minutes while the model writes, with no GPU or database. Caddy can terminate TLS. If a proxy with an idle timeout (e.g. Cloudflare's, about 100 s) sits in front, P1-4's stream needs keepalive events.
 Deploy `cloud/` so testers' plugins can reach it (TLS, a per-tester token, basic rate limits). With P1-18: the session store (SQLite or Postgres) per tester, with one writer per session (Pi's format has no locking of its own).
 Acceptance: the tester build talks to the hosted service; a deploy is one command from CI.
@@ -596,6 +599,49 @@ Left: owner listening in the DAW.
 Acceptance:
 - No snare roll that repeats every loop in a 4-bar idea unless asked for.
 - Two ideas with a `snare_roll` usually sound different.
+
+### P1-26 Preview sounds testers can judge ideas by — `doing` (added 2026-12-09; blocks P1-16; synthesized parts first, decided 2026-12-09, samples after)
+The preview synth is still the Phase 0 placeholder (`plugin/src/PreviewSynth.h`). All pitched parts play the same triangle wave, and the drums are sine sweeps and noise. Testers judge the idea by this sound.
+- One sound per role. The synth knows the role on each channel (the session knows each part's role and channel).
+- Sources need a licence that lets us ship them in a closed-source plugin: CC0, public domain, MIT, BSD, or CC-BY with a credit line. No GPL or LGPL code, no ShareAlike, no NC, and no "royalty-free for production" packs.
+- Research (2026-12-09):
+  - Engine: sfizz (BSD-2, SFZ, real-time safe, streams from disk; keep libsndfile off). The alternative is TinySoundFont (MIT), which loads from memory.
+  - Synthesize the 808, the trap kit, the log drum, bass, pad, arp and lead with JUCE `dsp` plus DaisySP core (MIT). Do not use DaisySP-LGPL.
+  - Samples: VCSL hand percussion and acoustic kit (CC0), Greg Sullivan Wurlitzer and electric pianos (CC-BY 3.0), Splendid Grand (public domain; check its licence file before shipping it).
+  - Avoid: Surge, Dexed and Vital (GPL), jRhodes3d (NC), LivingRoom Upright (SA), and free 808 or log-drum packs.
+- Credits go in the About and Settings screens and the tester README, with sfizz's notices if it ships.
+
+Acceptance: blind listening by the owner, old preview against new, on the Phase 0 prompts: the new one is preferred in at least 4 of 5. The audio thread stays allocation-free (the processor tests). The install grows by less than 150 MB.
+
+Done so far (2026-12-09, synthesized sounds, no samples yet):
+- `plugin/src/preview/PreviewEngine.{h,cpp}` (JUCE-free) replaces `juce::Synthesiser` and the Phase 0 voices. Each role has its own sound:
+  - bass: a sub sine under a filtered saw
+  - chords: a two-pair FM electric piano
+  - pad: three detuned saws in stereo
+  - arp: a pluck
+  - melody: a saw and square lead with delayed vibrato
+  - counter: a mellow square
+  - drums: an 808/909-style kit with hand percussion for every GM note that core writes; the open hat is choked by the closed hat.
+  - A small room reverb on a send, and master saturation with headroom. The levels are balanced per role by measurement: a full idea is about −16 to −19 dBFS RMS, the lead and chords are within 3 dB of each other, and the pad, arp and counter sit about 4 dB behind.
+- `RenderedClip.channelRoles` carries each part's role. The scheduler announces the roles when a clip starts playing, so the sound changes on the sample where the new clip takes over.
+- Tests: `plugin/tests/preview_test.cpp` checks that every role and drum note is audible, below full scale, and ends; that the same events give the same samples; the hat choke; the mono fold; and the role hand-off.
+- Listening: `npm run -w evals preview:pack -- --name preview-r1` renders the 20 Phase 0 ideas through the old and new preview (`fs-preview-render`, `--legacy` for the old one) into a blind pack. Score it with `ab:score`.
+
+- Owner verdict (2026-12-09, preview-r1): the new sounds are easy to identify, so the A/B pack is not blind; the owner judged each part instead. Drums are decent. Bass and pad are solid. Keys and the synth leads are "harsh, close". Fix: the arp, melody and counter filters are now 24 dB/oct and follow the pitch; the keys have a lower FM index, a softer tine at high pitches, and a low-pass. The energy above 2.5 kHz (relative to the full stem) fell: melody from −17 to −26 dB, arp from −24 to −31 dB, counter from −27 to −38 dB, and keys from −36 to −48 dB. Windows build `win-preview-2`.
+
+Left: the owner's DAW check of `win-preview-2` (keys and synths), the processor checks, then samples (VCSL percussion, Wurlitzer) if the synthesized keys or percussion lose.
+
+### P1-27 Timing that locks between parts — `doing` (added 2026-12-09)
+The owner hears melodic notes "off here and there".
+- Found (2026-12-09): swing used each part's own grid. With 16th-grid drums and an 8th-grid melody, the melody's "and" was late by twice the hats' swing, about 45 ms at swing 0.15 and 100 BPM. 112 of 904 swung plans in `evals/results` mixed grids like this.
+  - Fixed in core: one swing unit per score (the drums' even grid, else the finest even grid). `docs/ir-spec.md` was updated. Renders change only for plans that mix grids under swing.
+- Checked, not the cause:
+  - Model-written literal notes (157 of 157 on the grid).
+  - Humanize (8 ms at most).
+  - The audition scheduler (sample-accurate).
+- Captures keep the played timing as written. Decided (2026-12-09): Flowstate never quantizes what the user played automatically.
+
+Acceptance: in plans that mix grids under swing, every pitched onset that falls on a drum step lands on the same tick as that step. The owner's listening confirms that the "off" notes are gone.
 
 ### P1-14 Installers and signing — `todo` (needs the owner's Apple Developer and Windows signing accounts)
 - macOS: a `.pkg` with VST3, AU and Standalone, Developer ID signed and notarized.

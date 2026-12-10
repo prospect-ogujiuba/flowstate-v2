@@ -15,7 +15,8 @@
     "capture:build": "tsx src/capture-set.ts",
     "reroll:build": "tsx src/reroll-set.ts",
     "capture:pack": "tsx src/capture-pack.ts",
-    "groove:pack": "tsx src/groove-pack.ts"
+    "groove:pack": "tsx src/groove-pack.ts",
+    "preview:pack": "tsx src/preview-pack.ts"
   },
   "dependencies": {
     "@flowstate/cloud": "*",

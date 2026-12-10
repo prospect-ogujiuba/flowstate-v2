@@ -56,18 +56,22 @@ RenderedClip renderAudition(const fb::Clip& clip, const AuditionFilter& filter) 
         if (const auto* s = stateOf(p.partId); s && s->solo) anySolo = true;
 
     std::vector<AuditionNote> notes;
+    auto roles = RenderedClip::filledRoles();
     for (const auto& p : clip.parts) {
         if (filter.role && p.role != *filter.role) continue;
         const auto* s = stateOf(p.partId);
         if (s && s->muted) continue;
         if (anySolo && !(s && s->solo)) continue;
+        if (p.channel >= 1 && p.channel <= 16) roles[static_cast<std::size_t>(p.channel - 1)] = static_cast<std::uint8_t>(p.role);
         for (const auto& n : p.notes) {
             if (n.tick < fromTick || n.tick >= toTick) continue;
             notes.push_back({static_cast<double>(n.tick - fromTick) / ticksPerQuarter, n.dur / ticksPerQuarter,
                              p.channel - 1, n.pitch, n.vel});
         }
     }
-    return renderClip(notes, static_cast<double>(toTick - fromTick) / ticksPerQuarter, barPpq);
+    auto out = renderClip(notes, static_cast<double>(toTick - fromTick) / ticksPerQuarter, barPpq);
+    out.channelRoles = roles;
+    return out;
 }
 
 // ---- Scheduler -----------------------------------------------------------------------------------
@@ -84,6 +88,7 @@ void AuditionScheduler::setClip(const RenderedClip* newClip, EventSink& sink, in
     if (newClip == clip) return;
     allNotesOff(sink, sampleOffset);
     clip = newClip;
+    if (clip != nullptr) sink.roles(sampleOffset, clip->channelRoles);
 }
 
 void AuditionScheduler::queueClip(const RenderedClip* newClip) noexcept { queued = newClip; }
@@ -93,6 +98,7 @@ void AuditionScheduler::switchToQueued(EventSink& sink, int sampleOffset) noexce
     allNotesOff(sink, sampleOffset);
     clip = queued;
     queued = nullptr;
+    sink.roles(sampleOffset, clip->channelRoles);
     ++switches;
 }
 

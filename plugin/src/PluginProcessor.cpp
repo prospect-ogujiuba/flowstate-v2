@@ -4,7 +4,6 @@
 #include "FlowstateLibrary.h"
 #include "MidiFiles.h"
 #include "OsKeyStore.h"
-#include "PreviewSynth.h"
 
 namespace flowstate::plugin {
 
@@ -18,24 +17,41 @@ std::string toJson(const auto& value) {
 
 double ppqPerBar(int numerator, int denominator) { return numerator * 4.0 / std::max(1, denominator); }
 
-// Audition output: MIDI out on the part's channel (or the forced one), and the preview synth on the
-// part's own channel, so drums stay on 10 for it. Both buffers are reserved in prepareToPlay.
+// Bridge roles and preview sounds share their numbering.
+static_assert(static_cast<int>(preview::Sound::Drums) == static_cast<int>(fb::Role::Drums));
+static_assert(static_cast<int>(preview::Sound::Chords) == static_cast<int>(fb::Role::Chords));
+static_assert(RenderedClip::kNoRole == static_cast<std::uint8_t>(preview::Sound::None));
+
+// Audition output: MIDI out on the part's channel (or the forced one), and the preview instrument on
+// the part's own channel, so drums stay on 10 for it. The MIDI buffer is reserved in prepareToPlay; the
+// preview events go into a fixed array (events past its end are dropped, never allocated).
 struct AuditionSink final : EventSink {
-    AuditionSink(juce::MidiBuffer& out, juce::MidiBuffer* synth, int forcedChannel)
-        : out_(out), synth_(synth), forced_(forcedChannel) {}
+    AuditionSink(juce::MidiBuffer& out, preview::Event* synth, int* synthCount, int synthCapacity, int forcedChannel)
+        : out_(out), synth_(synth), count_(synthCount), capacity_(synthCapacity), forced_(forcedChannel) {}
 
     void emit(const ScheduledEvent& e) noexcept override {
         const auto own = static_cast<int>(e.channel) + 1;
-        const auto message = [&](int ch) {
-            return e.isNoteOn ? juce::MidiMessage::noteOn(ch, static_cast<int>(e.pitch), static_cast<juce::uint8>(e.velocity))
-                              : juce::MidiMessage::noteOff(ch, static_cast<int>(e.pitch));
-        };
-        out_.addEvent(message(forced_ > 0 ? forced_ : own), e.sampleOffset);
-        if (synth_ != nullptr) synth_->addEvent(message(own), e.sampleOffset);
+        const auto ch = forced_ > 0 ? forced_ : own;
+        out_.addEvent(e.isNoteOn ? juce::MidiMessage::noteOn(ch, static_cast<int>(e.pitch), static_cast<juce::uint8>(e.velocity))
+                                 : juce::MidiMessage::noteOff(ch, static_cast<int>(e.pitch)),
+                      e.sampleOffset);
+        push({e.sampleOffset, e.isNoteOn ? preview::Event::Kind::NoteOn : preview::Event::Kind::NoteOff, e.channel,
+              e.pitch, e.velocity});
+    }
+
+    void roles(int sampleOffset, const std::array<std::uint8_t, 16>& r) noexcept override {
+        for (std::uint8_t ch = 0; ch < 16; ++ch)
+            push({sampleOffset, preview::Event::Kind::SetSound, ch, r[ch], 0});
+    }
+
+    void push(const preview::Event& e) noexcept {
+        if (synth_ != nullptr && *count_ < capacity_) synth_[(*count_)++] = e;
     }
 
     juce::MidiBuffer& out_;
-    juce::MidiBuffer* synth_;
+    preview::Event* synth_;
+    int* count_;
+    int capacity_;
     int forced_;
 };
 
@@ -73,7 +89,6 @@ FlowstateProcessor::FlowstateProcessor()
             // A broken file means the managed default.
         }
     }
-    configurePreviewSynth(synth);
     snapshotState();
     startTimerHz(30);
 }
@@ -100,10 +115,8 @@ bool FlowstateProcessor::isBusesLayoutSupported(const BusesLayout& layouts) cons
 }
 
 void FlowstateProcessor::prepareToPlay(double sampleRate, int) {
-    synth.setCurrentPlaybackSampleRate(sampleRate);
-    synth.allNotesOff(0, false);
+    synth.prepare(sampleRate);
     outMidi.ensureSize(kMidiScratchBytes);
-    synthMidi.ensureSize(kMidiScratchBytes);
     scheduler.reset();
     freeRunPpq = 0.0;
 }
@@ -158,7 +171,7 @@ void FlowstateProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mid
     //    while the host is stopped and free-run is on.
     outMidi.clear();
     outMidi.addEvents(midi, 0, numSamples, 0);
-    synthMidi.clear();
+    numSynthEvents = 0;
     if (const auto* next = audition.takeIncoming()) scheduler.queueClip(next);
 
     BlockPosition pos;
@@ -181,16 +194,35 @@ void FlowstateProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mid
         pos.loopEndPpq = loopEnd;
     }
     const bool previewOn = isInstrumentVariant && previewEnabled.load(std::memory_order_relaxed);
-    AuditionSink sink(outMidi, previewOn ? &synthMidi : nullptr, forcedChannel.load(std::memory_order_relaxed));
+    // Sounds follow the clip whether or not the preview is on, so turning it on mid-clip is right.
+    AuditionSink sink(outMidi, synthEvents.data(), &numSynthEvents, kMaxSynthEvents, forcedChannel.load(std::memory_order_relaxed));
     scheduler.process(pos, sink);
     audition.release(scheduler.getClip(), scheduler.getQueued());
 
     // 4. The preview synth (instrument only).
     audio.clear();
     if constexpr (isInstrumentVariant) {
-        if (previewWasOn && !previewOn) synth.allNotesOff(0, false);
+        if (previewWasOn && !previewOn) synth.reset();
         previewWasOn = previewOn;
-        if (previewOn && audio.getNumChannels() > 0) synth.renderNextBlock(audio, synthMidi, 0, numSamples);
+        if (previewOn && audio.getNumChannels() > 0) {
+            // The scheduler emits in time order; an in-place insertion sort (stable, no allocation, one
+            // pass on sorted input) guards the engine's precondition anyway.
+            for (int i = 1; i < numSynthEvents; ++i) {
+                const auto e = synthEvents[static_cast<std::size_t>(i)];
+                int j = i - 1;
+                for (; j >= 0 && synthEvents[static_cast<std::size_t>(j)].sampleOffset > e.sampleOffset; --j)
+                    synthEvents[static_cast<std::size_t>(j + 1)] = synthEvents[static_cast<std::size_t>(j)];
+                synthEvents[static_cast<std::size_t>(j + 1)] = e;
+            }
+            synth.render(audio.getWritePointer(0), audio.getNumChannels() > 1 ? audio.getWritePointer(1) : nullptr,
+                         numSamples, synthEvents.data(), numSynthEvents);
+        } else {
+            // Off: keep the channel roles current, play nothing.
+            for (int i = 0; i < numSynthEvents; ++i)
+                if (synthEvents[static_cast<std::size_t>(i)].kind == preview::Event::Kind::SetSound)
+                    synth.setSound(synthEvents[static_cast<std::size_t>(i)].channel,
+                                   static_cast<preview::Sound>(synthEvents[static_cast<std::size_t>(i)].pitch));
+        }
     }
 
     // Copy rather than swap: the scratch keeps its reserved size, and the wrapper's buffer is a
@@ -216,10 +248,10 @@ void FlowstateProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::Mid
 
 void FlowstateProcessor::processBlockBypassed(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) {
     // MIDI passes through; bypass must not leave audition notes hanging downstream.
-    AuditionSink sink(midi, nullptr, forcedChannel.load(std::memory_order_relaxed));
+    AuditionSink sink(midi, nullptr, nullptr, 0, forcedChannel.load(std::memory_order_relaxed));
     scheduler.allNotesOff(sink, 0);
     scheduler.reset();
-    synth.allNotesOff(0, false);
+    synth.reset();
     audio.clear();
 }
 

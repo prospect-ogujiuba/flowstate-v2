@@ -20,7 +20,7 @@ hosts the WebView UI from `../ui`. `spike/` is the frozen Phase 0 spike it was b
 | `src/session/PluginState.*` | The saved-state envelope around `SavedSession`. JUCE-free. |
 | `src/PluginProcessor.*` | Host sync, capture, MIDI pass-through, audition into MIDI out and the preview synth, free-run, state snapshot and restore, drag and export. |
 | `src/ServiceClient.*` | The agent service client: `POST /v1/plan` and its SSE stream on the process's network pool, events posted to the message thread, cancel by aborting the request. |
-| `src/PreviewSynth.h` | The spike's preview voices (tones, and drums on channel 10), so the instrument is audible with no routing. |
+| `src/preview/PreviewEngine.{h,cpp}` | The preview instrument (P1-26): a synthesized sound per part role and a drum kit on channel 10, so the instrument is audible with no routing. JUCE-free; `tools/preview_render.cpp` renders a plan to WAV with it. |
 | `src/WebEditor.cpp` | WebView editor: serves `ui/` and carries the bridge (native function `bridge`, event `bridge`). |
 | `src/HeadlessEditor.cpp` | Native stand-in for headless builds (Linux CI, pluginval). |
 | `src/MidiFiles.*` | Clip → `.mid` (one track per part, or per drum sublane). |
