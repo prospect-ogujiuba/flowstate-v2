@@ -35,6 +35,20 @@ Limits per tester (environment, in `service.env`):
 - `FLOWSTATE_SERVICE_CONCURRENT`: streams open at once (default 4, one generate with 4 variations)
 - `FLOWSTATE_SERVICE_PER_HOUR`: requests started in any hour (default 120)
 
+### Usage per tester
+
+The service writes one line per plan and edit to a ledger: the tester, the time, the route, the provider and model, who paid (`managed` = Flowstate's keys, `signIn` = the tester's subscription, `byok` = the tester's key), the outcome, the time taken, the tokens and the list-price cost. Failed and cancelled requests are in it too. It holds no prompts, keys or scores.
+
+```sh
+podman exec flowstate-service node --import tsx cloud/src/cli-usage.ts --since 7d    # a table per tester
+podman exec flowstate-service node --import tsx cloud/src/cli-usage.ts --tester alex  # one tester, with their models
+podman exec flowstate-service node --import tsx cloud/src/cli-usage.ts --json         # for a spreadsheet
+```
+
+"Cost to you" is what requests on Flowstate's keys cost at the provider's list price. Use it to set the per-tester limits.
+
+The ledger (`/var/lib/flowstate/usage.jsonl`) and the sign-in vault are in the `flowstate_data` volume, so they stay across deploys. Everything else in the container is read-only.
+
 ## Server setup (once)
 
 A Hetzner server with rootless Podman, `podman-compose` (or the Compose plugin), and a DNS `A` record for the domain. Commands as the deploy user:

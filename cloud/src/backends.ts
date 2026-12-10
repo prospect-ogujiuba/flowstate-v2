@@ -22,12 +22,20 @@ export interface Completion {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
+  /** What the provider would charge at list price (pi-ai's model prices), in USD; 0 when unknown. */
+  costUsd?: number;
   /** Time to the first streamed event of any kind (thinking or text), from the call. */
   firstTokenMs: number | null;
   /** Time to the first answer text, after any thinking. */
   firstTextMs: number | null;
   /** Tools the model called on the way to this reply. */
   toolCalls?: string[];
+}
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  costUsd: number;
 }
 export interface CompleteOptions {
   /** Called with each answer-text delta as it streams in. Thinking is not passed on. */
@@ -110,6 +118,8 @@ export interface ModelSelection {
   reasoning?: Reasoning;
   /** Each provider response's headers (pi backend), e.g. for a subscription's usage limits (usage.ts). */
   onResponse?: (headers: Record<string, string>) => void;
+  /** Each finished model reply's tokens and list-price cost (pi backend), repairs and failed requests included. */
+  onUsage?: (usage: TokenUsage) => void;
 }
 
 export type Reasoning = ThinkingLevel | "off";
@@ -230,6 +240,8 @@ function piBackend(sel: ModelSelection, models: Models): Backend {
         segment.inputTokens += u.input;
         segment.outputTokens += u.output;
         segment.cacheReadTokens += u.cacheRead;
+        segment.costUsd += u.cost?.total ?? 0;
+        sel.onUsage?.({ inputTokens: u.input, outputTokens: u.output, cacheReadTokens: u.cacheRead, costUsd: u.cost?.total ?? 0 });
       } else if (event.type === "tool_execution_start") segment.toolCalls.push(event.toolName);
     });
 
@@ -299,7 +311,7 @@ function piBackend(sel: ModelSelection, models: Models): Backend {
 const MAX_TOOL_CALLS = 4;
 
 function newSegment() {
-  return { started: Date.now(), inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, firstTokenMs: null as number | null, firstTextMs: null as number | null, toolCalls: [] as string[] };
+  return { started: Date.now(), inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0, firstTokenMs: null as number | null, firstTextMs: null as number | null, toolCalls: [] as string[] };
 }
 
 const textOf = (m: AssistantMessage) => m.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");

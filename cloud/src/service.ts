@@ -23,6 +23,7 @@ import type { Role } from "./part-stream.ts";
 import { INTENT_LANES, keepsReference, keptDraft, planScore, type PlanRequest as PlannerRequest } from "./planner.ts";
 import { deviceIdFrom, isSealedKey, providerList, SignIns, Vault } from "./signin.ts";
 import { limitHeaderNames, usageFromHeaders } from "./usage.ts";
+import { Ledger } from "./ledger.ts";
 
 export interface ServiceConfig {
   /** Reported by the health endpoint: the build id, or "dev". */
@@ -42,6 +43,8 @@ export interface ServiceConfig {
   backendFor: (sel: ModelSelection) => Backend;
   /** Tester tokens and limits. Without it the service is open, which `serve` allows on loopback only. */
   access?: Access | null;
+  /** Every plan and edit, for per-tester usage (ledger.ts, FLOWSTATE_SERVICE_LEDGER). */
+  ledger?: Ledger | null;
 }
 
 export const KEY_HEADER = "x-flowstate-provider-key";
@@ -73,6 +76,7 @@ export function configFromEnv(): ServiceConfig {
     log: (line) => console.log(JSON.stringify(line)),
     backendFor: (sel) => backendFor(sel),
     access: accessFromEnv(),
+    ledger: Ledger.fromEnv(),
   };
 }
 
@@ -215,7 +219,9 @@ async function stream(config: ServiceConfig, url: string, req: http.IncomingMess
     clearInterval(keepalive);
     release();
     if (!res.destroyed) res.end();
-    config.log({ ...line, status, ms: Date.now() - started, ...extra });
+    const done = { ...line, status, ms: Date.now() - started, ...extra, ...spent, costUsd: Math.round(spent.costUsd * 1e6) / 1e6 };
+    config.log(done);
+    config.ledger?.record(done);
   };
   const fail = (err: unknown) => {
     const code = abort.signal.aborted ? "cancelled" : errorCode(err);
@@ -229,7 +235,19 @@ async function stream(config: ServiceConfig, url: string, req: http.IncomingMess
   let job: (hooks: JobHooks) => Promise<JobResult>;
   // The provider's last response headers, for a subscription's usage (usage.ts).
   let lastHeaders: Record<string, string> | null = null;
-  const watch = (sel: ModelSelection): ModelSelection => ({ ...sel, onResponse: (h) => void (lastHeaders = h) });
+  // Tokens and list-price cost of every model reply, counted as they arrive, so a failed or cancelled
+  // request is counted too. They go on the log line and in the usage ledger (ledger.ts).
+  const spent = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 };
+  const watch = (sel: ModelSelection): ModelSelection => ({
+    ...sel,
+    onResponse: (h) => void (lastHeaders = h),
+    onUsage: (u) => {
+      spent.inputTokens += u.inputTokens;
+      spent.outputTokens += u.outputTokens;
+      spent.cacheReadTokens += u.cacheReadTokens;
+      spent.costUsd += u.costUsd;
+    },
+  });
   try {
     if (config.access) {
       const tester = config.access.authenticate(req.headers.authorization);
@@ -299,7 +317,7 @@ async function stream(config: ServiceConfig, url: string, req: http.IncomingMess
     // An edit streams only the parts it changed; the rest are the request's. A text-only answer has no score.
     if (result.score && !headerSent) sendWhole(send, result.score, result.changed);
     send({ type: "done", score: result.score });
-    finish("done", { attempts: result.attempts, firstPartMs: line.firstPartMs ?? null, tokensOut: result.usage.outputTokens });
+    finish("done", { attempts: result.attempts, firstPartMs: line.firstPartMs ?? null });
   } catch (err) {
     fail(err);
   }
@@ -318,7 +336,7 @@ interface JobResult {
   changed: string[] | null;
   validationErrors: string[];
   attempts: number;
-  usage: { outputTokens: number };
+  usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; costUsd: number };
 }
 
 function sendWhole(send: (e: ServiceEvent) => void, score: Score, only: string[] | null = null) {

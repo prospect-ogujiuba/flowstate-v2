@@ -86,6 +86,7 @@ npm run serve
 | `FLOWSTATE_BUILD_ID` | The version the health endpoint reports (default `dev`) |
 | `FLOWSTATE_SERVICE_TOKENS_FILE` | Tester tokens (see "Hosting"). Without it the service is open, and it refuses any host but loopback. |
 | `FLOWSTATE_SERVICE_CONCURRENT`, `FLOWSTATE_SERVICE_PER_HOUR` | Per-tester limits with tokens on (default 4 streams at once, 120 requests an hour) |
+| `FLOWSTATE_SERVICE_LEDGER` | The usage ledger: one line per plan and edit (default `~/.config/flowstate/usage.jsonl`; `off` turns it off). `npm run -w cloud usage -- --since 7d` reports it per tester (`src/ledger.ts`, `src/cli-usage.ts`). |
 
 Routes (contract: `docs/bridge-spec.md`, "Plugin ↔ agent service"):
 - `GET /v1/health`

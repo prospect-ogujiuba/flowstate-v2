@@ -70,7 +70,7 @@ export interface EditResult {
   motifsChanged: string[];
   attempts: number;
   validationErrors: string[];
-  usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number };
+  usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; costUsd: number };
   latencyMs: number;
   firstTokenMs: number | null;
   firstTextMs: number | null;
@@ -309,7 +309,7 @@ function repairRequest(errors: string[]): string {
 export async function editScore(req: EditRequest, backend: Backend = defaultBackend(), options: EditOptions = {}): Promise<EditResult> {
   const started = Date.now();
   const rules = rulesFor(req);
-  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 };
   let first: Pick<Completion, "firstTokenMs" | "firstTextMs"> = { firstTokenMs: null, firstTextMs: null };
   let firstPartMs: number | null = null;
   let unplayable: Unplayable[] = [];
@@ -348,6 +348,7 @@ export async function editScore(req: EditRequest, backend: Backend = defaultBack
     usage.inputTokens += completion.inputTokens;
     usage.outputTokens += completion.outputTokens;
     usage.cacheReadTokens += completion.cacheReadTokens;
+    usage.costUsd += completion.costUsd ?? 0;
 
     let applied: Applied;
     try {

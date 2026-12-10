@@ -44,7 +44,14 @@ export function SettingsSheet({ open, section, studio, session, onClose }: {
     if (section) requestAnimationFrame(() => body.current?.querySelector(`[data-section="${section}"]`)?.scrollIntoView({ block: "start" }));
   }, [open]);
 
-  const list = providers?.list ?? FALLBACK;
+  // Until the service's list arrives: the short built-in one, with the session's own provider in it, so
+  // the current choice always shows.
+  const loaded = providers?.list ?? null;
+  const base = loaded ?? FALLBACK;
+  const list = s.provider && !base.some((p) => p.id === s.provider!.provider)
+    ? [{ id: s.provider.provider, name: s.provider.provider, keyLabel: null, signIn: null, subscription: false,
+         models: [{ id: s.provider.model, name: s.provider.model }] }, ...base]
+    : base;
   const info = list.find((p) => p.id === provider) ?? null;
   const chosen = provider ? { provider, model: model.trim() } : null;
   const saved = s.provider ? `${s.provider.provider}/${s.provider.model}` : "";
@@ -85,6 +92,7 @@ export function SettingsSheet({ open, section, studio, session, onClose }: {
               <span class="st-note">Now: {s.provider ? `${s.provider.provider} • ${s.provider.model}` : `Flowstate's own AI${s.managed ? ` (${s.managed.provider} • ${s.managed.model})` : ""}`}</span>
             </div>
             {providers?.error && <p class="st-note">Can't get the provider list from the AI service: {providers.error}</p>}
+            {!loaded && !providers?.error && <p class="st-note">Loading the provider list…</p>}
             {provider && s.byokEnabled && (
               <div class="st-access">
                 {stored && (

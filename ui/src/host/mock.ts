@@ -29,6 +29,8 @@ export type MockOptions = {
   delay: number;
   /** The host transport is running. */
   playing: boolean;
+  /** listProviders gets no answer until releaseProviders(). */
+  holdProviders: boolean;
 };
 
 export function mockOptions(params: URLSearchParams): MockOptions {
@@ -39,6 +41,8 @@ export function mockOptions(params: URLSearchParams): MockOptions {
     captureBars: Number(params.get("capture") ?? 8),
     delay: Number(params.get("delay") ?? 350),
     playing: params.get("playing") === "1",
+    // ?providers=hold: listProviders gets no answer until releaseProviders() (a slow service).
+    holdProviders: params.get("providers") === "hold",
   };
 }
 
@@ -134,6 +138,7 @@ export class MockPlugin implements Bridge {
   private s: S;
   private seq = 1;
   private timers: ReturnType<typeof setTimeout>[] = [];
+  private providersHeld = false;
   private host: Transport;
   private failNext = new Map<string, { code: ErrorCode; message: string }>();
   /** Providers with a key in the (pretend) OS keychain. */
@@ -177,6 +182,11 @@ export class MockPlugin implements Bridge {
   setGaps(gaps: Gap[]) { this.s.unavailable = gaps; this.publish(); }
   session(): S { return structuredClone(this.s); }
   /** The service's health as the plugin last saw it. */
+  /** Answers the listProviders held by ?providers=hold. */
+  releaseProviders() {
+    if (this.providersHeld) this.emit({ type: "providers", providers: MOCK_PROVIDERS, error: null });
+    this.providersHeld = false;
+  }
   setReach(service: S["settings"]["service"]) { this.s.settings.service = service; this.publish(); }
   /** Other settings the plugin fills in, e.g. a subscription's reported `limits`. */
   setSettings(patch: Partial<S["settings"]>) { this.s.settings = { ...this.s.settings, ...patch }; this.publish(); }
@@ -328,7 +338,8 @@ export class MockPlugin implements Bridge {
       }
       case "dragEntry": return this.ok(false);
       case "listProviders":
-        this.later(() => this.emit({ type: "providers", providers: MOCK_PROVIDERS, error: null }), 30);
+        if (this.opts.holdProviders) this.providersHeld = true;
+        else this.later(() => this.emit({ type: "providers", providers: MOCK_PROVIDERS, error: null }), 30);
         return this.ok(false);
       case "signIn": {
         const g = gapReply("apiKey");

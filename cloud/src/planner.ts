@@ -104,7 +104,7 @@ export interface PlanResult {
   score: Score;
   attempts: number;
   validationErrors: string[];
-  usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number };
+  usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; costUsd: number };
   /** The full plan, including any repair passes. */
   latencyMs: number;
   /** First attempt: first streamed token (thinking or text), and first answer text. */
@@ -423,7 +423,7 @@ export function defaultHost(): Pick<CapabilityContext, "catalog" | "analyzeClip"
 
 export async function planScore(req: PlanRequest, backend: Backend = defaultBackend(), options: PlanOptions = {}): Promise<PlanResult> {
   const started = Date.now();
-  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+  const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: 0 };
   let first: Pick<Completion, "firstTokenMs" | "firstTextMs"> = { firstTokenMs: null, firstTextMs: null };
   let firstPartMs: number | null = null;
   let unplayable: Unplayable[] = [];
@@ -491,6 +491,7 @@ export async function planScore(req: PlanRequest, backend: Backend = defaultBack
     usage.inputTokens += completion.inputTokens;
     usage.outputTokens += completion.outputTokens;
     usage.cacheReadTokens += completion.cacheReadTokens;
+    usage.costUsd += completion.costUsd ?? 0;
 
     let checked: Review;
     try {

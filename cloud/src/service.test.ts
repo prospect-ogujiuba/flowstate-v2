@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { after, describe, it } from "node:test";
@@ -9,6 +10,7 @@ import { BRIDGE_ID, Health, PlanRequest, ServiceEvent, type Score } from "@flows
 import { backendFor, type Backend, type ModelSelection } from "./backends.ts";
 import { FlowstateError, providerFailure } from "./errors.ts";
 import { createService, KEY_HEADER, type ServiceConfig } from "./service.ts";
+import { Ledger } from "./ledger.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.join(here, "..", "..");
@@ -124,6 +126,19 @@ describe("agent service", () => {
     assert.equal(line.provider, "faux");
     assert.equal(line.credential, "managed");
     assert.ok(!JSON.stringify(line).includes("rainy"), "the log keeps no prompt text");
+  });
+
+  it("puts each plan in the usage ledger, with its tokens and who paid", async () => {
+    const ledger = new Ledger(path.join(mkdtempSync(path.join(tmpdir(), "svc-ledger-")), "usage.jsonl"));
+    const { url, logs } = await start({ ledger });
+    await events(await post(`${url}/v1/plan`, request));
+    const entries = ledger.read();
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]!.status, "done");
+    assert.equal(entries[0]!.credential, "managed");
+    assert.equal(entries[0]!.tester, "local");
+    assert.ok(entries[0]!.outputTokens > 0, "the faux provider's tokens are counted");
+    assert.equal(logs.at(-1)!.outputTokens, entries[0]!.outputTokens);
   });
 
   it("plans only the requested roles", async () => {

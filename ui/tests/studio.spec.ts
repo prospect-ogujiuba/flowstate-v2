@@ -16,6 +16,7 @@ type Mock = {
   setGaps(gaps: { feature: string; reason: string }[]): void;
   setReach(service: "unknown" | "connected" | "unreachable"): void;
   setSettings(patch: Record<string, unknown>): void;
+  releaseProviders(): void;
 };
 type MockWindow = { __flowstateMock: Mock };
 
@@ -886,6 +887,24 @@ test("settings: sign in with a provider's own flow; the handle stays in the plug
   await sheet.getByRole("button", { name: "Cancel sign-in" }).click();
   expect(await sentOf(page, "cancelSignIn")).toHaveLength(1);
   await expect(sheet.getByRole("button", { name: "Sign in with ChatGPT" })).toBeVisible();
+});
+
+test("settings: the provider list is asked for at start, and the current provider shows before it arrives", async ({ page }) => {
+  await open(page, "providers=hold");
+  // Asked for once the plugin answers hello, before Settings opens.
+  await expect.poll(async () => (await sentOf(page, "listProviders")).length).toBe(1);
+  await page.evaluate(() => (window as unknown as MockWindow).__flowstateMock.setSettings({
+    provider: { provider: "openai-codex", model: "gpt-5.6-luna" }, hasKey: true,
+  }));
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "Settings" });
+  // The service hasn't answered: the saved choice still shows, not a blank picker.
+  await expect(sheet.getByRole("combobox", { name: "Provider" })).toHaveValue("openai-codex");
+  await expect(sheet.getByRole("combobox", { name: "Model" })).toHaveValue("gpt-5.6-luna");
+  await expect(sheet.getByText("Loading the provider list…")).toBeVisible();
+  await page.evaluate(() => (window as unknown as MockWindow).__flowstateMock.releaseProviders());
+  await expect(sheet.getByText("Loading the provider list…")).toHaveCount(0);
+  await expect(sheet.getByRole("combobox", { name: "Provider" })).toHaveValue("openai-codex");
 });
 
 test("settings: names the managed model, and shows a subscription's reported usage", async ({ page }) => {

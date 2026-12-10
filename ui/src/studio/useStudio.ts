@@ -71,7 +71,8 @@ export function useStudio(bridge: Bridge) {
           break;
       }
     });
-    void send({ type: "hello", protocol: "flowstate.bridge.v0" });
+    // The provider list is asked for at once, so Settings has it before it opens.
+    void send({ type: "hello", protocol: "flowstate.bridge.v0" }).then(() => send({ type: "listProviders" }));
   }, [bridge]);
 
   const gaps = useMemo(() => {
@@ -86,6 +87,10 @@ export function useStudio(bridge: Bridge) {
   // The meter: a running generation first, then whether the service answers its health checks, then the
   // last generation's error (a model error leaves the service reachable).
   const reach = session?.settings.service ?? "unknown";
+  // A list that failed (the service was down) is asked for again once the service answers.
+  useEffect(() => {
+    if (reach === "connected" && providers !== null && providers.list === null) void send({ type: "listProviders" });
+  }, [reach]);
   const shown: ServiceState =
     service.state === "connecting" ? service
     : reach === "unreachable" ? { state: "disconnected", label: "Can't reach the AI service" }

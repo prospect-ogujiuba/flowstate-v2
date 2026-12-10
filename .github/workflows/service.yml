@@ -67,6 +67,7 @@ jobs:
           docker run -d --name svc -p 127.0.0.1:8787:8787 --read-only --tmpfs /tmp --cap-drop ALL \
             -e FLOWSTATE_PLANNER_PROVIDER=deepseek -e FLOWSTATE_PLANNER_MODEL=deepseek-flash -e FLOWSTATE_PLANNER_REASONING=off \
             -e FLOWSTATE_SERVICE_TOKENS_FILE=/run/flowstate/testers -v "$RUNNER_TEMP/secrets/testers:/run/flowstate/testers:ro" \
+            -v svcdata:/var/lib/flowstate \
             flowstate-service:ci
           for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:8787/v1/health > health.json && break; sleep 1; done
           cat health.json; echo
@@ -76,6 +77,10 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $token" http://127.0.0.1:8787/v1/plan -d '{}')
           [ "$code" = 400 ] || { echo "token and a malformed request: expected 400, got $code"; exit 1; }
           docker logs svc 2>&1 | grep -q "$token" && { echo "the token reached the log"; exit 1; } || true
+          # The data volume: the ledger has the tester's request, the report reads it, and the vault's directory is writable.
+          docker exec svc node --import tsx cloud/src/cli-usage.ts | tee usage.txt
+          grep -q '^ci ' usage.txt || { echo "the usage ledger has no request from tester ci"; exit 1; }
+          docker exec svc sh -c 'mkdir -p /var/lib/flowstate/vault && touch /var/lib/flowstate/vault/.probe' || { echo "the vault directory isn't writable"; exit 1; }
       - name: Service logs
         if: failure()
         run: docker logs svc || true

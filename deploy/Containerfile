@@ -36,7 +36,11 @@ ENV NODE_ENV=production \
     FLOWSTATE_BUILD_ID=$FLOWSTATE_BUILD_ID \
     FLOWSTATE_SERVICE_HOST=0.0.0.0 \
     FLOWSTATE_SERVICE_PORT=8787 \
-    FLOWSTATE_PLANNER_BACKEND=pi
+    FLOWSTATE_PLANNER_BACKEND=pi \
+    FLOWSTATE_SERVICE_VAULT=/var/lib/flowstate/vault \
+    FLOWSTATE_SERVICE_LEDGER=/var/lib/flowstate/usage.jsonl
+# The service's only writable state: the sign-in vault and the usage ledger (a volume in compose.yml).
+RUN mkdir -p /var/lib/flowstate && chown node:node /var/lib/flowstate && chmod 700 /var/lib/flowstate
 USER node
 EXPOSE 8787
 CMD ["node", "--import", "tsx", "cloud/src/serve.ts"]

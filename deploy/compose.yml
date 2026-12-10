@@ -20,6 +20,8 @@ services:
       FLOWSTATE_SERVICE_TOKENS_FILE: /run/flowstate/testers
     volumes:
       - ${FLOWSTATE_SECRETS_DIR:-/etc/flowstate}/testers:/run/flowstate/testers:ro
+      # The sign-in vault and the usage ledger: kept across deploys (the rest of the filesystem is read-only).
+      - flowstate_data:/var/lib/flowstate
     read_only: true
     tmpfs:
       - /tmp
@@ -55,6 +57,7 @@ services:
       - microservices-net
 
 volumes:
+  flowstate_data:
   caddy_data:
   caddy_config:
 
