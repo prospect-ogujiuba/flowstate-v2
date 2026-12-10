@@ -42,7 +42,7 @@ The machine-readable source of truth is `schema/score.ts` (a Zod schema). `schem
 | `tonic` | enum | `C C# Db D D# Eb E F F# Gb G G# Ab A A# Bb B` |
 | `mode` | enum | `major minor dorian phrygian lydian mixolydian locrian harmonic_minor melodic_minor major_pentatonic minor_pentatonic blues` |
 | `bars` | int | Clip length in bars. Authoritative. |
-| `swing` | number | 0 = straight, 0.5 = heavy swing, applied to off-beat steps |
+| `swing` | number | 0 = straight, 0.5 = heavy swing, applied to off-beat steps. All parts swing on one unit: the drums' grid if it is even, else the finest even grid of any part (so an 8th-grid part and 16th-grid hats agree on the "and") |
 | `style` | string[] | Free tags ("neo-soul", "lofi", "trap"), used to pick groove templates |
 
 ### Section (`form`)

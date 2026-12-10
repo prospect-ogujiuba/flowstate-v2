@@ -517,6 +517,25 @@ TEST_CASE("drums: GM mapping, accents louder, ghosts quieter, swing on odd 16ths
     CHECK(byPitch[42][0].vel > byPitch[42][1].vel);  // downbeat hat louder than a 16th
 }
 
+TEST_CASE("swing: every part swings on the drums' grid, so an 8th-grid part keeps its 'and' with the hats") {
+    json s = baseScore();
+    s["context"]["bars"] = 1;
+    s["context"]["swing"] = 0.5;
+    json d = block(1, 1);
+    d["drums"] = json::array({json{{"voice", "closed_hat"}, {"steps", "xxxxxxxxxxxxxxxx"}}});
+    json k = block(1, 1);
+    k["rhythm"] = "xxxxxxxx";
+    s["parts"].push_back(part("keys", "pad", "C3", "C5", 2, json::array({k})));
+    s["parts"].push_back(part("kit", "drums", "C1", "C6", 4, json::array({d})));
+    Realization r = run(s, 1, false);
+    std::set<Tick> hats, keys;
+    for (const auto& n : find(r, "kit").notes) hats.insert(n.tick);
+    for (const auto& n : find(r, "keys").notes) keys.insert(n.tick);
+    REQUIRE(keys.size() == 8);
+    for (Tick t : keys) CHECK(hats.count(t) == 1);
+    CHECK(keys.count(480) == 1);  // the 'and' of beat 1 is a 16th pair boundary: straight
+}
+
 TEST_CASE("energy scales velocity") {
     json s = baseScore();
     s["form"] = json::array({json{{"name", "A"}, {"startBar", 1}, {"bars", 1}, {"energy", 0.2}},

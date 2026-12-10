@@ -11,6 +11,18 @@ namespace flowstate {
 
 namespace detail {
 
+// One swing unit for the whole score, so every part warps time the same way: the drums' grid when it is
+// even (the drums set the pocket), else the finest even grid of any part, else none. Before this, each part
+// swung its own grid, so an 8th-grid melody delayed its "and" while 16th-grid hats kept theirs straight.
+int swingGrid(const Score& s) {
+    int finest = 0;
+    for (const auto& p : s.parts) {
+        if (p.role == Role::Drums && p.grid >= 2 && p.grid % 2 == 0) return p.grid;
+        if (p.grid % 2 == 0) finest = std::max(finest, p.grid);
+    }
+    return finest;
+}
+
 PartEnv::PartEnv(const Score& s, const Part& p, const TimeGrid& t, const Harmony& h, const Scale& sc,
                  std::uint64_t sd, std::vector<std::string>& w, double dens, bool var)
     : score(s),
@@ -20,7 +32,7 @@ PartEnv::PartEnv(const Score& s, const Part& p, const TimeGrid& t, const Harmony
       scale(sc),
       low(std::max(0, noteNameToMidi(p.low))),
       high(std::max(0, noteNameToMidi(p.high))),
-      swing(t, p.grid, s.context.swing),
+      swing(t, swingGrid(s), s.context.swing),
       seed(sd),
       warnings(w),
       density(dens),

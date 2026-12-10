@@ -57,6 +57,9 @@ struct BlockSpan {
     int bars() const { return endBar - startBar + 1; }
 };
 
+// The score's shared swing unit (steps per beat; 0 = no swing).
+int swingGrid(const Score& s);
+
 class PartEnv {
 public:
     PartEnv(const Score& score, const Part& part, const TimeGrid& time, const Harmony& harmony,
